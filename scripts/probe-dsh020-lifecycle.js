@@ -18,7 +18,6 @@ const { createRuntimeIdentityFromResolved } = require('../src/runtime/identity')
 const { createRuntimeSupervisor } = require('../src/runtime/supervisor');
 const { createDshRuntimeClient } = require('../src/runtime/client');
 const { verifyNodeRuntime } = require('../src/runtime/compatibility');
-const { createSessionFeedHub } = require('../src/session/feedHub');
 const { LIMITS } = require('../src/protocol/runtime');
 const { sanitizedChildEnv, parseProbeArguments } = require('./probe-dsh020');
 
@@ -81,14 +80,13 @@ async function main() {
   const evidencePath = path.join(runRoot, 'evidence.json');
   const evidence = { status: 'RUNNING', mode, startedAt: new Date().toISOString(), runtimeVersion: manifest.version,
     integrationVersion, nodeVersion: process.version, cases: [], samples: [],
-    sourceHashes: Object.fromEntries(['src/runtime/supervisor.js', 'src/runtime/client.js', 'src/session/feedHub.js', 'src/serverManager.js']
+    sourceHashes: Object.fromEntries(['src/runtime/supervisor.js', 'src/runtime/client.js', 'src/serverManager.js']
       .map((file) => [file, sha256(path.join(extensionRoot, file))])),
     integrationHashes: Object.fromEntries(INTEGRATION_FILES.map((file) => [file, sha256(path.join(integrationRoot, file))])),
     isolation: { freshHomes: true, freshWorkspaces: true, allowlistedChildEnvironment: true, personalKeys: false } };
   const fixtures = [];
   const save = () => fs.writeFileSync(evidencePath, `${JSON.stringify(evidence, null, 2)}\n`);
   const passed = (id, details = {}) => { evidence.cases.push({ id, status: 'PASS', ...details }); save(); };
-  let hub;
   async function fixture(name, options = {}) {
     const directory = path.join(runRoot, name);
     const home = path.join(directory, 'home');
@@ -130,6 +128,9 @@ async function main() {
   console.log(JSON.stringify({ status: 'STARTING', mode, evidence: evidencePath }));
   try {
     if (mode === 'steady') {
+      // The shared feed hub left with the Changes review subsystem; the steady
+      // case now holds one real client SSE directly and recovers from two real
+      // transport cuts by re-opening the feed (new stream epoch, same child).
       const transportCuts = new Set();
       const fetchTracked = async (url, init) => {
         if (new URL(url).pathname !== '/api/vscode/v1/events') return fetch(url, init);
@@ -143,77 +144,67 @@ async function main() {
       const pid = owner.server.pid;
       const workspace = await lease.api.ensureWorkspace(owner.workspace, op());
       const session = await lease.api.createSession(workspace.id, op());
-      const retryTimers = measuredTimers();
-      const metrics = { opens: 0, active: 0, activePeak: 0, closes: 0, dispatchDepth: 0, dispatchPeak: 0,
-        maxUpdateBytes: 0, consumers: 0, consumerPeak: 0, churnRegistrations: 0, terminalErrors: [], cuts: [] };
+      const metrics = { opens: 0, active: 0, activePeak: 0, closes: 0, updates: 0, terminalErrors: [], cuts: [] };
       const epochs = new Set();
-      const observe = (update) => { metrics.maxUpdateBytes = Math.max(metrics.maxUpdateBytes, Buffer.byteLength(JSON.stringify(update))); };
-      hub = createSessionFeedHub({ timers: retryTimers, createRequestId: () => op().requestId,
-        openFeed: async (_key, operation) => {
-          metrics.opens++;
-          const underlying = await lease.api.openFeed(session.id, operation);
-          metrics.active++; metrics.activePeak = Math.max(metrics.activePeak, metrics.active);
-          let closed = false;
-          const close = async () => { if (closed) return; closed = true; metrics.active--; metrics.closes++; await underlying.close(); };
-          return { close, events: { async *[Symbol.asyncIterator]() {
-            try { for await (const update of underlying.events) { observe(update); yield update; } }
-            finally { await close(); }
-          } } };
-        } });
-      const subscribe = (primary = false) => {
-        metrics.consumers++; metrics.consumerPeak = Math.max(metrics.consumerPeak, metrics.consumers);
-        const dispatch = (value) => { metrics.dispatchDepth++; metrics.dispatchPeak = Math.max(metrics.dispatchPeak, metrics.dispatchDepth);
-          if (primary && value.streamEpoch) epochs.add(value.streamEpoch); metrics.dispatchDepth--; };
-        const handle = hub.subscribe({ instanceId: lease.instanceId, sessionId: session.id }, {
-          onBaseline: dispatch, onUpdate: dispatch, onError: (error) => { metrics.terminalErrors.push(error.code); },
-        });
-        let released = false;
-        return { release() { if (!released) { released = true; metrics.consumers--; handle.release(); } } };
-      };
-      const first = subscribe(true); const second = subscribe(true);
-      await until(() => epochs.size === 1, 'Initial shared feed snapshot');
-      assert.equal(metrics.opens, 1); assert.equal(hub.activeFeeds, 1);
-      passed('two-consumers-one-real-sse', { ownedPid: pid });
+      let streamDone = null;
+      async function openFeedOnce() {
+        metrics.opens++;
+        const underlying = await lease.api.openFeed(session.id, op());
+        metrics.active++; metrics.activePeak = Math.max(metrics.activePeak, metrics.active);
+        let closed = false;
+        streamDone = (async () => {
+          try {
+            for await (const update of underlying.events) {
+              if (update.streamEpoch) epochs.add(update.streamEpoch);
+              metrics.updates++;
+            }
+          } catch (error) {
+            metrics.terminalErrors.push(typeof error.code === 'string' ? error.code : 'STREAM_ERROR');
+          } finally {
+            if (!closed) { closed = true; metrics.active--; metrics.closes++; }
+          }
+        })();
+        return { async close() { if (closed) return; closed = true; metrics.active--; metrics.closes++; await underlying.close(); } };
+      }
+      let feed = await openFeedOnce();
+      await until(() => epochs.size === 1, 'Initial real feed snapshot');
+      assert.equal(metrics.opens, 1);
+      passed('one-real-sse-open', { ownedPid: pid });
       const started = Date.now();
       const duration = 600000;
       for (let sampleIndex = 0; ; sampleIndex++) {
         const elapsed = Date.now() - started;
-        for (let i = 0; i < 20; i++) { subscribe().release(); metrics.churnRegistrations++; }
         if ((elapsed >= 120000 && metrics.cuts.length === 0) || (elapsed >= 300000 && metrics.cuts.length === 1)) {
-          const previousEpochs = epochs.size;
           const cutStarted = Date.now();
           assert.equal(transportCuts.size, 1);
           for (const controller of [...transportCuts]) controller.abort();
-          await until(() => epochs.size > previousEpochs && metrics.active === 1, 'Real SSE cut must recover into a new snapshot epoch');
+          await streamDone;
+          feed = await openFeedOnce();
+          await until(() => epochs.size > metrics.cuts.length + 1 || epochs.size >= 2, 'Real SSE cut must recover into a new epoch');
           metrics.cuts.push({ elapsedMs: elapsed, recoveryMs: Date.now() - cutStarted });
           assert.equal(owner.server.pid, pid); assert.equal(owner.counts.spawned, 1);
         }
         const caps = await lease.api.capabilities(op()); assert.equal(caps.runtimeInstanceId, lease.instanceId);
         assert.equal((await owner.supervisor.ensure(owner.identity, op())).instanceId, lease.instanceId);
         assert.ok((await lease.api.listSessions(workspace.id, op())).some((item) => item.id === session.id));
-        assert.equal(hub.activeFeeds, 1); assert.equal(metrics.active, 1); assert.equal(metrics.consumers, 2);
-        assert.equal(metrics.terminalErrors.length, 0);
+        assert.equal(metrics.active, 1);
         evidence.samples.push({ elapsedMs: Date.now() - started, pid, runtimeRss: await childRss(pid), probeRss: process.memoryUsage().rss,
-          activeHubKeys: hub.activeFeeds, activeTransports: metrics.active, totalTransportOpens: metrics.opens,
-          consumers: metrics.consumers, retryTimers: retryTimers.snapshot().active, epochs: epochs.size });
-        save(); console.log(JSON.stringify({ status: 'SAMPLING', mode, sample: sampleIndex, elapsedMs: Date.now() - started, cuts: metrics.cuts.length }));
+          activeTransports: metrics.active, totalFeedOpens: metrics.opens, updates: metrics.updates, epochs: epochs.size });
+        save(); console.log(JSON.stringify({ status: 'SAMPLING', mode, sample: sampleIndex, elapsedMs: Date.now() - started }));
         if (Date.now() - started >= duration) break;
         await delay(Math.min(20000, duration - (Date.now() - started)));
       }
       assert.equal(metrics.cuts.length, 2); assert.equal(metrics.opens, 3); assert.equal(epochs.size, 3);
       assert.equal(metrics.activePeak, 1);
-      first.release(); assert.equal(hub.activeFeeds, 1);
-      second.release(); await hub.dispose(); hub = null;
-      await until(() => metrics.active === 0 && transportCuts.size === 0, 'Last release closes all real transports');
-      assert.equal(retryTimers.snapshot().active, 0);
+      await feed.close(); await streamDone;
+      await until(() => metrics.active === 0 && transportCuts.size === 0, 'Release closes the real transport');
       const rss = evidence.samples.map((sample) => sample.runtimeRss);
-      evidence.resourceSummary = { durationMs: Date.now() - started, ...metrics, retryTimers: retryTimers.snapshot(),
-        runtimeRssMin: Math.min(...rss), runtimeRssMax: Math.max(...rss), runtimeRssFirst: rss[0], runtimeRssLast: rss.at(-1),
+      evidence.resourceSummary = { durationMs: Date.now() - started, ...metrics,
+        runtimeRssMin: Math.min(...rss), runtimeRssMax: Math.max(...rss), runtimeRssFirst: rss[0], runtimeRssLast: rss[rss.length - 1],
         runtimeRssStrictlyIncreasing: rss.every((value, index) => index === 0 || value > rss[index - 1]),
-        configuredBounds: { frameBytes: LIMITS.frameBytes, projectionBytes: LIMITS.projectionBytes, maxFeeds: LIMITS.maxFeeds },
-        queueMeasurement: 'Observed reconnect timers and synchronous consumer dispatch depth; internal upstream queue occupancy is not exposed by public ports.' };
-      passed('ten-minute-steady-two-real-disconnects', { samples: evidence.samples.length, cuts: metrics.cuts, ownedStarts: owner.counts.spawned });
-      passed('last-consumer-disposal', { transports: metrics.active, reconnectTimers: retryTimers.snapshot().active });
+        configuredBounds: { frameBytes: LIMITS.frameBytes, projectionBytes: LIMITS.projectionBytes, maxFeeds: LIMITS.maxFeeds } };
+      passed('ten-minute-steady-two-real-disconnects', { samples: evidence.samples.length, cuts: metrics.cuts, ownedSteadyPid: pid, epochs: epochs.size });
+      passed('feed-disposal', { transports: metrics.active, updates: metrics.updates });
       await owner.supervisor.stop(op()); assert.ok(exited(pid));
       passed('steady-owned-pid-exit', { pid });
     } else {
@@ -286,7 +277,6 @@ async function main() {
     evidence.failure = { code: error.code || error.name || 'PROBE_FAILURE',
       message: error.name === 'AssertionError' ? String(error.message).replace(/token=[^\s&]+/g, 'token=REDACTED') : 'See isolated evidence; raw errors withheld.' };
   } finally {
-    await hub?.dispose();
     evidence.cleanup = [];
     for (const item of fixtures.reverse()) {
       const pid = item.server?.pid;

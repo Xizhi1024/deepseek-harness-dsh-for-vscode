@@ -10,8 +10,8 @@
  *    configured endpoint)
  *  - renders the DSH web UI inside the auxiliary-bar webview via an iframe
  *  - provides the openInBrowser / restartServer / stopServer / focusSidebar
- *    commands plus the IDE feature surface (add-to-thread, editor links,
- *    Ctrl+K / Ctrl+I inline edit, changes review)
+ *    commands plus the IDE feature surface (add-to-thread and editor links,
+ *    Ctrl+K / Ctrl+I inline edit)
  *  - honors a configurable close policy (onVscodeExit / onViewClose / never)
  *    and a single serialized reconciler for config/workspace changes
  *
@@ -69,16 +69,11 @@ const { createCtrlKEditCommand } = require('./commands/ctrlKEdit');
 const { createWorkspaceContext, resolveDefaultPort } = require("./workspaceContext");
 const { createWebEmbedProxy, needsEmbedProxy } = require("./webEmbedProxy");
 const { createEditorContext } = require("./editorContext");
-const { createChangeTracker, normalizeToolEditPath } = require("./changeTracker");
-const { createEditEventProjector } = require("./editEventProjector");
-const { createChangeWatcher } = require("./changeWatcher");
-const { createChangeTree } = require("./changeTree");
 const { writeCleanOverlay, writeEmbedOverlay } = require("./embedOverlay");
 const { ensureProfileScaffold, deriveRuntimeProfileName } = require("./profileScaffold");
 const { createRuntimeIdentityFromResolved, identityToResolvedRuntime } = require('./runtime/identity');
 const { createRuntimeSupervisor } = require('./runtime/supervisor');
 const { createDshRuntimeClient } = require('./runtime/client');
-const { createSessionFeedHub } = require('./session/feedHub');
 const { createSessionCoordinator } = require('./session/coordinator');
 const { createBrowserSessionProxy } = require('./session/browserProxy');
 const { validateSessionMessage, createPortError } = require('./protocol/runtime');
@@ -114,43 +109,19 @@ let startupGate = new StartupGate();
 let viewGeneration = 0; // invalidates delayed connects for disposed/replaced views
 
 /**
- * C2.5 anchor: every currentSessionId transition re-points the edit-event
- * projector at the now-current session (or stops following on null).
- * Best-effort only — a projector failure must never disturb session flow.
- */
-function followEditProjection(sessionId) {
-  try {
-    if (browserOnly) { editEventProjector?.unfollow(); return; }
-    if (sessionId) {
-      editEventProjector?.followSession(sessionId);
-    } else {
-      editEventProjector?.unfollow();
-    }
-  } catch (_) {
-    /* projection is advisory attribution, never load-bearing */
-  }
-}
-/**
  * In-iframe conversation switch (dshSessionChanged relay): the user clicked
  * another session inside the DSH web UI. Follow it WITHOUT reloading the
- * iframe — re-point the changes tree and the edit projector at the
- * now-current session.
+ * iframe — record the now-current session id.
  */
 function handleSessionChangedFromWeb(sessionId) {
   const next = sessionIdFromValue(sessionId);
   if (!next || next === currentSessionId) return;
   currentSessionId = next;
-  try { changeTree?.setActiveSession?.(currentSessionId); } catch { /* advisory */ }
-  followEditProjection(next);
 }
 
 let textDocumentBridge = null; // per-window authenticated DSH -> vscode.window bridge
 let versionedBridge = null; // per-window versioned JSON-RPC bridge
 let editorContext = null; // per-window approved editor attachments backing vscode/editor methods
-let changeTracker = null; // R14S1 journal for applied changes (created in L0, no UI)
-let changeWatcher = null; // C1 L3 FileSystemWatcher fallback for source:'external' changes
-let editEventProjector = null; // C2.5 projects edit/write tool calls from the session event stream into the journal
-let changeTree = null; // R14S1 TreeView/command surface (created in L2 changes-review)
 let embedPatchPath = null; // generated --patch overlay applied to extension-owned DSH children
 let runtimeStorageRoot = null; // managed runtime storage under VS Code global storage
 let activeGlobalStorageUri = null; // F5 may redirect extension-owned state away from the installed extension
@@ -183,7 +154,6 @@ let browserOnly = false;
 let targetSupervisor = null;
 let targetLease = null;
 let targetRunningServer = null;
-let targetFeedHub = null;
 let targetCoordinator = null;
 let targetWorkspace = null;
 const targetSurfaces = new Map(); // webview -> shell-owned identity + host proxy
@@ -240,8 +210,6 @@ function handleTargetSessionMessage(message, webview) {
         return;
       }
       currentSessionId = target.state === 'known' ? target.sessionId : null;
-      changeTree?.setActiveSession?.(currentSessionId);
-      followEditProjection(currentSessionId);
     });
     if (boundCwd) targetCoordinator.bindWorkspace(entry.surfaceId, boundCwd, targetOperation()).catch((error) => {
       appendDiagnostic(`[session] workspace binding: ${error.code || 'INTERNAL'}`);
@@ -267,23 +235,14 @@ async function insertTargetAttachment(prepare) {
 }
 
 async function releaseTargetSessionServices() {
-  editEventProjector?.unfollow();
   for (const webview of Array.from(targetSurfaces.keys())) releaseTargetSurface(webview);
   await targetCoordinator?.dispose();
-  await targetFeedHub?.dispose();
-  targetCoordinator = null; targetFeedHub = null; targetWorkspace = null;
+  targetCoordinator = null; targetWorkspace = null;
   targetLease = null; targetRunningServer = null;
 }
 
 function installTargetSessionServices(lease) {
   targetLease = lease;
-  targetFeedHub = createSessionFeedHub({
-    createRequestId: () => crypto.randomUUID(),
-    openFeed: (key, op) => {
-      if (!targetLease || key.instanceId !== targetLease.instanceId) throw createPortError('NOT_READY', 'Runtime instance changed');
-      return targetLease.api.openFeed(key.sessionId, op);
-    },
-  });
   targetCoordinator = createSessionCoordinator({ createRequestId: () => crypto.randomUUID(),
     logger: (event) => appendDiagnostic(`[session] ${event.code}`) });
 }
@@ -306,7 +265,6 @@ async function navigateSidebarSession(context, sessionId) {
     return;
   }
   currentSessionId = sessionId;
-  followEditProjection(currentSessionId);
   renderFrame(context);
 }
 
@@ -738,10 +696,6 @@ function render(page, { preserveSurface = false } = {}) {
  */
 function renderFrame(context) {
   if (!currentExternalUrl) return;
-  // Session-following change tree: every frame render follows a session
-  // change (bind / new / switch), so this is the single setActiveSession
-  // anchor; the tree tolerates being absent (L0) via optional chaining.
-  try { changeTree?.setActiveSession?.(currentSessionId); } catch { /* advisory */ }
   if (targetLease && currentView && targetSurfaces.has(currentView.webview)) return;
   render(framePage({
     ...targetFrameOptions(currentView?.webview, 'sidebar'),
@@ -826,7 +780,6 @@ async function bindServer(context, server, cwd) {
 
   if (browserOnly || (targetSelected && !targetLease)) {
     currentSessionId = null;
-    followEditProjection(null);
     renderFrame(context);
     return;
   }
@@ -1065,7 +1018,6 @@ async function reconnectNow(context) {
   currentExternalUrl = null;
   currentBrowserUrl = null;
   currentSessionId = null;
-  followEditProjection(null);
   await connectNow(context, { force: true });
 }
 
@@ -1130,7 +1082,6 @@ async function rebindToWorkspace(context) {
   boundCwd = cwd;
   if (browserOnly || (targetSelected && !targetLease)) {
     currentSessionId = null;
-    followEditProjection(null);
     return;
   }
   if (targetLease && currentServer && manager.hasOwnedChild()) {
@@ -1152,7 +1103,6 @@ async function rebindToWorkspace(context) {
     currentExternalUrl = null;
     currentBrowserUrl = null;
     currentSessionId = null;
-    followEditProjection(null);
     await connectNow(context);
     return;
   }
@@ -1235,7 +1185,6 @@ const FEATURE_CATALOG = [
   { id: 'editor-links', label: 'Editor links (Read…)', layer: 'L1', defaultEnabled: true, core: false, setup: setupEditorLinks },
   { id: 'statusbar-basic', label: 'Status bar indicator', layer: 'L1', defaultEnabled: true, core: false, setup: setupStatusbarBasic },
   { id: 'theme-follow', label: 'Theme follow (dark/light)', layer: 'L1', defaultEnabled: true, core: false, setup: setupThemeFollow },
-  { id: 'changes-review', label: 'Changes review (DSH workspace edits)', layer: 'L2', defaultEnabled: true, core: false, setup: setupChangesReview },
   { id: 'ctrl-k', label: 'Edit with DSH (Ctrl+K)', layer: 'L2', defaultEnabled: false, core: false, setup: setupCtrlK },
   { id: 'ctrl-i', label: 'Edit with DSH files (Ctrl+I, keybinding not bound)', layer: 'L2', defaultEnabled: false, core: false, setup: setupCtrlI },
 ];
@@ -1342,7 +1291,6 @@ async function setupCoreServer({ context, services }) {
         currentExternalUrl = null;
         currentBrowserUrl = null;
         currentSessionId = null;
-        followEditProjection(null);
         boundCwd = null;
         pendingCleanRestart = false;
         appendDiagnostic(`[server] ${s.message ? loc(s.message, s.params) : loc("DSH: unavailable")}`);
@@ -1467,9 +1415,10 @@ async function setupCoreServer({ context, services }) {
 /**
  * R25: L0 core-sidebar. WebviewViewProvider registration (VIEW_ID is a
  * persistent contract), webviewHtml/webviewMessages, status/error pages,
- * versioned bridge, and the dsh.focusSidebar/newSession/switchSession/
- * openSessionHistory/cleanupOrphans commands (commands themselves register in
- * registerFeatureCommands to keep the physical order).
+ * the versioned bridge (editor-open handler), and the dsh.focusSidebar/
+ * newSession/switchSession/openSessionHistory/cleanupOrphans commands
+ * (commands themselves register in registerFeatureCommands to keep the
+ * physical order).
  */
 async function setupCoreSidebar({ context, services }) {
   interactionHandlers = [];
@@ -1484,108 +1433,9 @@ async function setupCoreSidebar({ context, services }) {
     },
   });
   services.editorContext = editorContext;
-  // R14S1 guard: `dsh.changes` is declared unconditionally in package.json
-  // (gated by a `when` visibility clause), but the real provider is only
-  // mounted by the L2 changes-review feature. Always register an empty
-  // fallback provider at L0 so a partially failed activation — or a window
-  // where the when-clause lags behind the config — never renders VS Code's
-  // "no registered data provider" placeholder. When changes-review is on,
-  // createChangeTree re-registers the real provider for the same view id and
-  // this fallback is superseded (re-registration replaces).
-  try {
-    const fallbackChangesProvider = vscode.window.registerTreeDataProvider('dsh.changes', {
-      getChildren: () => [],
-      getTreeItem: () => null,
-    });
-    context.subscriptions.push(fallbackChangesProvider);
-  } catch {
-    // older facades without registerTreeDataProvider simply skip the guard
-  }
-  const rawChangeTracker = injectedDependencies.changeTracker
-    || createChangeTracker({ storageUri: storageUriFor(context), vscode });
-  // Wrap record so a later L2 change tree can reveal newly arrived entries
-  // without the L0 handler depending on L2 UI. The wrapper reuses the frozen
-  // tracker's methods, which close over the journal state, so no bind is needed.
-  changeTracker = {
-    ...rawChangeTracker,
-    async record(options) {
-      const entry = await rawChangeTracker.record(options);
-      try {
-        services.changesReview?.onEntry?.(entry);
-      } catch {
-        // reveal is best-effort; the journal record already succeeded
-      }
-      return entry;
-    },
-    async recordToolEdit(payload) {
-      // DSH tool arguments carry session-cwd-relative paths; the journal,
-      // watcher dedup, openDiff and undo key on absolute host paths. Resolve
-      // against the bound cwd plus every workspace-folder root (existence
-      // preferred) before the payload enters the journal.
-      let roots = [];
-      try {
-        const folders = vscode.workspace && Array.isArray(vscode.workspace.workspaceFolders)
-          ? vscode.workspace.workspaceFolders
-          : [];
-        roots = folders.map((folder) => (folder && folder.uri && typeof folder.uri.fsPath === 'string'
-          ? folder.uri.fsPath : null)).filter(Boolean);
-      } catch { roots = []; }
-      if (typeof boundCwd === 'string' && boundCwd.length > 0) roots.unshift(boundCwd);
-      const entry = await rawChangeTracker.recordToolEdit(normalizeToolEditPath(payload, roots));
-      if (entry) {
-        // True before snapshot (2026-09-04): the pre-execute observer now
-        // sends the before TEXT; persist it exactly like watcher snapshots so
-        // openDiff shows a real before/after diff and undo restores the true
-        // pre-change state.
-        if (!entry.beforeSnapshotPath && typeof payload.beforeText === 'string'
-          && Buffer.byteLength(payload.beforeText, 'utf8') <= 1024 * 1024) {
-          try {
-            const snapshotDir = path.join(storageUriFor(context).fsPath, 'changes', 'snapshots');
-            fs.mkdirSync(snapshotDir, { recursive: true });
-            const snapshotPath = path.join(snapshotDir, entry.id);
-            fs.writeFileSync(snapshotPath, payload.beforeText, 'utf8');
-            await rawChangeTracker.updateEntry(entry.id, { beforeSnapshotPath: snapshotPath });
-          } catch {
-            // snapshot persistence is best-effort; attribution stands alone
-          }
-        }
-        try {
-          services.changesReview?.onEntry?.(entry);
-        } catch {
-          // reveal is best-effort; the journal record already succeeded
-        }
-      }
-      return entry;
-    },
-  };
-  services.changeTracker = changeTracker;
-  // C2.5 event-flow attribution: project edit/write tool calls from the DSH
-  // session event stream into the change journal. Zero interception: the
-  // journal's (path, sessionId, ±2s) idempotent merge folds duplicates with
-  // bridge notifications. Every projector failure only logs via appendDiagnostic.
-  try {
-    editEventProjector = createEditEventProjector({
-      feedHubProvider: () => targetFeedHub, runtimeInstanceIdProvider: () => targetLease?.instanceId,
-      recordToolEdit: (payload) => changeTracker?.recordToolEdit?.(payload),
-      log: (line) => appendDiagnostic(line),
-      baseUrl: () => (currentServer && typeof currentServer.url === 'string' ? currentServer.url : null),
-    });
-    services.editEventProjector = editEventProjector;
-  } catch (err) {
-    appendDiagnostic('edit-event projector degraded: ' + (err && err.message ? err.message : String(err)));
-  }
   const versionedBridgeStarter = injectedDependencies.startVersionedBridge
     || (async (options) => new VersionedBridgeServer(options).start());
   versionedBridge = await versionedBridgeStarter({
-    // C1/C2 contract: route vscode/dshEditObserved notifications into the journal.
-    onDshEditObserved: (payload) => {
-      if (!targetSelected) return changeTracker?.recordToolEdit?.(payload);
-      if (!targetLease) return;
-      editEventProjector?.observe?.({ observationId: crypto.randomUUID(), runtimeInstanceId: targetLease.instanceId,
-        sessionId: payload.sessionId || null, path: payload.path, tool: payload.tool,
-        phase: 'pre-execute', origin: 'tool-observer', toolCallId: payload.toolCallId || null, sourceDurableSeq: null,
-        beforeText: typeof payload.beforeText === 'string' ? payload.beforeText : null });
-    },
     // editorContext.handlers carries the trimmed vscode/editor/open handler —
     // the DSH-side link opener (linkRoutes.editorOpenViaBridge) issues that
     // request after its initialize handshake.
@@ -1853,87 +1703,6 @@ async function setupStatusbarBasic() {
 }
 
 /**
- * R14S1: L2 changes-review (dsh.features.changes-review). Registers the
- * dsh.changes TreeView and publishes the command actions into services for
- * registerFeatureCommands. When disabled, neither the view nor the
- * vscode/changes/push handler is mounted.
- */
-async function setupChangesReview({ context, services }) {
-  changeTree = createChangeTree({
-    vscode,
-    tracker: changeTracker,
-    storageUri: storageUriFor(context),
-    loc,
-    // Session-following default: the tree shows only the sidebar's active
-    // session; dsh.changes.toggleScope flips to the global 'all' view.
-    scope: "session",
-    // Cross-window resolution base for session-cwd-relative entry paths
-    // (bug 2026-09-04: openDiff misreported existing files as deleted when
-    // the workspace folders did not contain the DSH instance cwd).
-    additionalRoots: () => (typeof boundCwd === 'string' && boundCwd.length > 0 ? [boundCwd] : []),
-  });
-  changeTree.setActiveSession(currentSessionId);
-  services.changesTree = changeTree;
-  // Wire the L0 tracker wrapper to the L2 tree so every newly recorded
-  // change reveals itself in the view.
-  services.changesReview = {
-    onEntry: () => {
-      // NO auto-reveal, ever: recording a change must never steal sidebar
-      // focus. Active bridge pushes are per-window private, but passive
-      // sources (FileSystemWatcher external edits, tool-intercept
-      // attribution) fire in EVERY window sharing the workspace — one disk
-      // change revealed the auxiliary sidebar in all of them at once. The
-      // user opens the tree themselves; entries are visible on arrival via
-      // the silent refresh.
-      try {
-        changeTree?.refresh?.();
-      } catch {
-        // refresh is best-effort; the view updates on next expansion
-      }
-    },
-  };
-  context.subscriptions.push({ dispose() { changeTree?.dispose(); } });
-  // C1 L3: the FileSystemWatcher fallback rides the changes-review feature —
-  // same tracker, same storage, disposed together (startWatcher/stopWatcher).
-  startChangeWatcher(context);
-  return () => {
-    services.changesReview = undefined;
-    services.changesTree = undefined;
-    stopChangeWatcher();
-    changeTree?.dispose();
-    changeTree = null;
-  };
-}
-
-/** C1 L3: start the changes watcher fallback (idempotent, best-effort). */
-function startChangeWatcher(context) {
-  if (changeWatcher) return;
-  try {
-    changeWatcher = createChangeWatcher({
-      vscode,
-      tracker: changeTracker,
-      storageUri: storageUriFor(context),
-      loc,
-      onDiagnostic: (line) => appendDiagnostic(line),
-    });
-    context.subscriptions.push({ dispose() { stopChangeWatcher(); } });
-  } catch (error) {
-    changeWatcher = null;
-    appendDiagnostic(`changes watcher unavailable: ${error && error.message ? error.message : error}`);
-  }
-}
-
-/** C1 L3: stop the changes watcher fallback (idempotent). */
-function stopChangeWatcher() {
-  try {
-    changeWatcher?.dispose?.();
-  } catch {
-    // best-effort
-  }
-  changeWatcher = null;
-}
-
-/**
  * Route one webview interaction message to the feature-registered interaction
  * handlers. Each handler inspects the message and returns true when it took
  * the request; unknown messages stay ignored.
@@ -2017,7 +1786,6 @@ function registerFeatureCommands(context, featureOk) {
         currentExternalUrl = null;
         currentBrowserUrl = null;
         currentSessionId = null;
-        followEditProjection(null);
         boundCwd = null;
         vscode.window.showInformationMessage(loc("DSH server stopped"));
       })),
@@ -2241,43 +2009,6 @@ function registerFeatureCommands(context, featureOk) {
     );
   }
 
-  if (featureOk.has('changes-review') && changeTree) {
-    registered.push(
-      vscode.commands.registerCommand("dsh.changes.openDiff", async (entry) => {
-        try {
-          await changeTree.openDiff(entry || {});
-        } catch (error) {
-          vscode.window.showErrorMessage(loc("Change diff failed: {message}", {
-            message: error && error.message ? error.message : String(error),
-          }));
-        }
-      }),
-      // B1: Accept applies the edits (only disk-writing path); Undo discards
-      // pending entries or snapshot-restores accepted ones. Both surface
-      // applyEdit failures instead of failing silently.
-      vscode.commands.registerCommand("dsh.changes.accept", async (entry) => {
-        try {
-          return await changeTree.accept(entry || {});
-        } catch (error) {
-          vscode.window.showErrorMessage(loc("Change accept failed: {message}", {
-            message: error && error.message ? error.message : String(error),
-          }));
-        }
-      }),
-      vscode.commands.registerCommand("dsh.changes.undo", async (entry) => {
-        try {
-          return await changeTree.undo(entry || {});
-        } catch (error) {
-          vscode.window.showErrorMessage(loc("Change undo failed: {message}", {
-            message: error && error.message ? error.message : String(error),
-          }));
-        }
-      }),
-      vscode.commands.registerCommand("dsh.changes.refresh", () => changeTree.refresh()),
-      vscode.commands.registerCommand("dsh.changes.toggleScope", () => changeTree.toggleScope())
-    );
-  }
-
   if (featureOk.has('ctrl-i')) {
     registered.push(
       vscode.commands.registerCommand("dsh.ctrlIEdit", createCtrlIEditCommand({
@@ -2482,13 +2213,6 @@ async function deactivate() {
     embedProxy?.close();
     embedProxy = null;
     currentSessionId = null;
-    // C2.5: stop the edit-event projection subscription (if any).
-    try {
-      editEventProjector?.dispose?.();
-    } catch {
-      /* projection teardown is best-effort */
-    }
-    editEventProjector = null;
     currentDshTheme = null;
     boundCwd = null;
     stopHeartbeat();

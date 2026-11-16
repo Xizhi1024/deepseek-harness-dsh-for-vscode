@@ -21,12 +21,9 @@ The CommonJS extension host for 2.0.0 (IDE-core subtraction): `extension.js` ass
 
 | Module | Responsibility |
 |---|---|
-| `session/feedHub.js` | Share one transport per runtime/session, seed subscribers atomically, bound state/retries and release on the last consumer (requires `session/transcript.js`) |
-| `session/transcript.js` | Reduce snapshots, durable records and temporary assistant attempts |
 | `session/coordinator.js` | Bound operations by deadline, verify workspace membership, reject stale navigation and bind attachment capture/prepare/commit to the selected target |
 | `session/browserProxy.js` | Host end of the versioned browser protocol; handshake, result validation, visible-target mirror and pending request disposal |
 | `sessionNavigation.js` | Public session wrappers over the injected RuntimeApi; fails closed `DSH_SESSION_API_UNAVAILABLE` without one |
-| `dshChatClient.js` | Target prompt/cancel through RuntimeApi and stream observation through the shared FeedHub (consumed by `editEventProjector`) |
 | `protocol/runtime.js` | Re-export integration `contracts/validate.cjs`; no second host schema definition |
 | `protocol/webview.js` / `webviewMessages.js` / `webviewHtml.js` | Webview shell, message router and frame/status pages |
 | `loopbackAuth.js`, `webEmbedProxy.js` | Owned startup-cookie exchange and HTTP/SSE/WebSocket embedding |
@@ -40,14 +37,13 @@ The CommonJS extension host for 2.0.0 (IDE-core subtraction): `extension.js` ass
 | `editorContext.js` | Approved editor attachments; handlers trimmed to exactly `vscode/editor/open` (spread into the versioned bridge for the editor-link opener) |
 | `interactionBridge.js` | Webview interaction requests (clipboard bridge, link/attachment open) |
 | `textDocumentBridge.js` | The `DSH_VSCODE_OPEN_URL` authenticated document-open path |
-| `versionedBridgeServer.js`, `protocol/ch1.js` | Authenticated CH1 server; v1/v2/v3 method table frozen to `vscode/editor/open`, v3 notification `vscode/dshEditObserved` |
+| `versionedBridgeServer.js`, `protocol/ch1.js` | Authenticated CH1 server; v1/v2/v3 method table frozen to `vscode/editor/open`, no notifications |
 | `commands/ctrlIEdit.js`, `commands/ctrlKEdit.js` | Inline edit commands into the conversation draft |
-| `changeTracker.js`, `changeTree.js`, `changeWatcher.js`, `editEventProjector.js` | Persistent change journal, diff/accept/undo tree, watcher fallback and session-stream attribution |
 | `commands/cleanupOrphans.js`, `commands/shell.js` | Orphan cleanup and the command shell used by `dsh.addFileToThread` |
 
 ## Infrastructure
 
-`lifecycle.js`, `startupGate.js`, `startupErrors.js`, `featureRegistry.js`, `vscodeFacade.js`, `vscodeCapabilities.js`, `types.js` keep their 1.x responsibilities, trimmed to the remaining feature set (the feature catalog now lists ten entries: core-server, core-sidebar, clipboard-bridge, thread-attachment, editor-links, statusbar-basic, theme-follow, changes-review, ctrl-k, ctrl-i).
+`lifecycle.js`, `startupGate.js`, `startupErrors.js`, `featureRegistry.js`, `vscodeFacade.js`, `vscodeCapabilities.js`, `types.js` keep their 1.x responsibilities, trimmed to the remaining feature set (the feature catalog now lists nine entries: core-server, core-sidebar, clipboard-bridge, thread-attachment, editor-links, statusbar-basic, theme-follow, ctrl-k, ctrl-i).
 
 ## Wire boundaries and verification
 

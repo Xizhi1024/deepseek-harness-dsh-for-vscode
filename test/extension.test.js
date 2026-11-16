@@ -183,7 +183,7 @@ function waitFor(predicate, timeoutMs = 2000) {
 }
 
 test('activation registers the public host surface through injected dependencies', async () => {
-  const fake = createFakeVscode({ 'features.changes-review': false });
+  const fake = createFakeVscode();
   const context = {
     globalStorageUri: { fsPath: path.join(os.tmpdir(), `dsh-extension-test-${process.pid}`) },
     subscriptions: [],
@@ -381,7 +381,7 @@ for (const version of [undefined, null, 'unknown', '0.3.0-rc.1']) {
   test(`autoStart rejects unverified version ${String(version)} before profile preparation or spawn`, async (t) => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-unverified-owned-'));
     t.after(async () => { await deactivate(); fs.rmSync(root, { recursive: true, force: true }); });
-    const fake = createFakeVscode({ autoStart: true, 'features.changes-review': false });
+    const fake = createFakeVscode({ autoStart: true });
     const context = { globalStorageUri: { fsPath: root }, subscriptions: [] };
     let resolvedAssignments = 0;
     let ensureCalls = 0;
@@ -432,7 +432,7 @@ test(`repeated target connection preserves the existing iframe and surface epoch
   const packageRoot = path.join(root, 'runtime');
   fs.mkdirSync(packageRoot);
   fs.writeFileSync(path.join(packageRoot, 'package.json'), JSON.stringify({ name: '@deepseek-ai/dsh', version: TARGET_VERSION }));
-  const fake = createFakeVscode({ autoStart: true, 'features.changes-review': false });
+  const fake = createFakeVscode({ autoStart: true });
   const workspaceRoot = path.join(root, 'workspace');
   fake.api.workspace.workspaceFolders = [{ uri: { fsPath: workspaceRoot }, name: 'workspace', index: 0 }];
   const context = { globalStorageUri: { fsPath: path.join(root, 'storage') }, subscriptions: [] };
@@ -458,7 +458,7 @@ test(`repeated target connection preserves the existing iframe and surface epoch
       return Response.json({ protocolVersion: 1, runtimeInstanceId: spawnEnv.DSH_VSCODE_RUNTIME_INSTANCE_ID,
         runtimeVersion: TARGET_VERSION, integrationVersion: INTEGRATION_VERSION,
         adapterId: TARGET_ADAPTER_ID, reconnectMode: 'snapshot-reconcile',
-        features: Object.fromEntries(['workspaces', 'sessions', 'prompt', 'follow', 'cancelSession', 'toolObservation']
+        features: Object.fromEntries(['workspaces', 'sessions', 'prompt', 'follow', 'cancelSession']
           .map((name) => [name, { state: 'available' }])) });
     }
     assert.equal(new URL(url).pathname, '/api/vscode/v1/rpc');
@@ -513,7 +513,7 @@ test(`repeated target connection preserves the existing iframe and surface epoch
 
 test('unverified external runtime stays browser-only and session commands perform no writes', async (t) => {
   t.after(() => deactivate());
-  const fake = createFakeVscode({ 'features.changes-review': false });
+  const fake = createFakeVscode({ });
   fake.api.workspace.workspaceFolders = [{ uri: { fsPath: path.join(os.tmpdir(), 'unverified-workspace') }, name: 'workspace', index: 0 }];
   const context = { globalStorageUri: { fsPath: path.join(os.tmpdir(), `dsh-unverified-external-${process.pid}`) }, subscriptions: [] };
   let apiCalls = 0;
@@ -706,35 +706,26 @@ test('failed-connect status page can open the configured endpoint in browser', a
   await deactivate();
 });
 
-test('changes-review L2 feature mounts the tree view and commands only when enabled', async () => {
-  for (const enabled of [true, false]) {
-    const fake = createFakeVscode({ 'features.changes-review': enabled });
-    const context = {
-      globalStorageUri: { fsPath: path.join(os.tmpdir(), `dsh-changes-gate-${enabled}-${process.pid}`) },
-      subscriptions: [],
-    };
-    await activateWithDependencies(context, {
-      vscode: fake.api,
-      async startTextDocumentBridge() { return { env: {}, async close() {} }; },
-      async startVersionedBridge() { return { env: {}, async close() {} }; },
-      createServerManager() {
-        return { cancelPending() {}, hasOwnedChild() { return false; }, async stop() {} };
-      },
-    });
-    if (enabled) {
-      assert.ok(fake.registrations.treeView, 'the dsh.changes tree view is mounted');
-      assert.strictEqual(fake.registrations.treeView.id, 'dsh.changes');
-      for (const command of ['dsh.changes.openDiff', 'dsh.changes.accept', 'dsh.changes.undo', 'dsh.changes.refresh', 'dsh.changes.toggleScope']) {
-        assert.ok(fake.commands.has(command), command + ' must be registered');
-      }
-    } else {
-      assert.ok(!fake.registrations.treeView, 'the tree view is not mounted while disabled');
-      for (const command of ['dsh.changes.openDiff', 'dsh.changes.accept', 'dsh.changes.undo', 'dsh.changes.refresh', 'dsh.changes.toggleScope']) {
-        assert.ok(!fake.commands.has(command), command + ' must not be registered while disabled');
-      }
-    }
-    await deactivate();
+test('subtraction: the Changes review surface is entirely absent', async () => {
+  const fake = createFakeVscode();
+  const context = {
+    globalStorageUri: { fsPath: path.join(os.tmpdir(), `dsh-changes-absent-${process.pid}`) },
+    subscriptions: [],
+  };
+  await activateWithDependencies(context, {
+    vscode: fake.api,
+    async startTextDocumentBridge() { return { env: {}, async close() {} }; },
+    async startVersionedBridge() { return { env: {}, async close() {} }; },
+    createServerManager() {
+      return { cancelPending() {}, hasOwnedChild() { return false; }, async stop() {} };
+    },
+  });
+  assert.ok(!fake.registrations.treeView, 'no tree view is mounted');
+  assert.ok(!fake.registrations.tree, 'no tree data provider is registered');
+  for (const command of ['dsh.changes.openDiff', 'dsh.changes.accept', 'dsh.changes.undo', 'dsh.changes.refresh', 'dsh.changes.toggleScope']) {
+    assert.ok(!fake.commands.has(command), command + ' must never register');
   }
+  await deactivate();
 });
 
 test('C1 spawn env injection: heartbeat path + window id always; watchdog off only under closePolicy=never', async () => {
@@ -805,7 +796,6 @@ test('FEATURE_CATALOG exposes exactly the kept IDE feature set', () => {
     'editor-links',
     'statusbar-basic',
     'theme-follow',
-    'changes-review',
     'ctrl-k',
     'ctrl-i',
   ]);

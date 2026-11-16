@@ -14,12 +14,10 @@ const INTEGRATION_FILES = Object.freeze([
   'lib/runtimeFacade.js',
   'lib/adapters/dsh020.js',
   'lib/adapters/dsh022rc1.js',
-  'lib/bridgeNotify.js',
   'contracts/runtime-v1.json',
   'contracts/session-bridge-v1.json',
   'contracts/validate.cjs',
   'lib/linkRoutes.js',
-  'lib/editObserver.js',
 ]);
 // Records which extension version last owned the synced package directory.
 // See installDshIntegration: several installed/dev versions of this extension

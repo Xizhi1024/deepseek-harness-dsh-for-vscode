@@ -13,26 +13,26 @@ All notable changes to this project are documented here, following [Keep a Chang
   The exact target is now DSH `0.2.2-rc.1` only; every controller surface the adapter consumes was verified against the locally installed runtime. Older versions are intentionally unsupported.
 - **本地解析取代下载管线**：`dsh.launch.method` 收敛为 `auto`（解析本地安装，回退 `dsh` CLI）与 `command`；`runtimeProvisioner/Archive/Downloader/Installer/Artifact/Resolver/shimResolver` 删除（shim 发现并入 `localRuntimeResolver`），`dsh.runtime.manifestUrl` 设置移除。
   Local resolution replaces the download pipeline; the manifest provisioning setting is gone.
-- **CH1 桥收敛为通知通道**：集成侧 `tools.js`（代理桥工具）删除，`vscode/dshEditObserved` 走新的最小 `bridgeNotify.js`（connect+initialize+notify）；宿主 `protocol/ch1.js` 方法表冻结为 `vscode/editor/open`，`bridge/v3.js`、`ch1/notifier.js` 删除，编辑器链接的文档打开路径保留。
-  The CH1 bridge is now notification-only; the editor-link document-open request path is preserved.
+- **CH1 桥收敛为纯请求通道**：集成侧 `tools.js`（代理桥工具）与后续的 `editObserver.js`/`bridgeNotify.js` 一并删除；宿主 `protocol/ch1.js` 方法表冻结为 `vscode/editor/open`、通知表清空，`bridge/v3.js`、`ch1/notifier.js` 删除，编辑器链接的文档打开路径保留。
+  The CH1 bridge is request-only (editor open); every notification surface is gone.
 
 ### Removed / 移除
 
-- VS Code 聊天参与者 `@dsh`、LM 模型路由（`languageModelChatProviders` 贡献点与 `dsh.lm.*`）、FIM Tab 补全（`dsh.fim.*` 与 **Set FIM API Key**）、MCP 接入（`mcp/` 与 `dsh.mcp.*`）、扩展导出 API（`exportsFace`/`callExportJournal`）、诊断与能力目录（`diagnose/`、`detection/`、`catalog/`、`capabilities`/`diagnose` 命令）、引导向导、`workspaceBinding` 旧版工作区绑定、全部 planning/evidence 文档与历史 VSIX。
-  Chat participant, LM routing, FIM, MCP, exports API, diagnostics/catalog/detection, onboarding, the legacy workspace binding, and all planning/evidence documents were cut.
+- VS Code 聊天参与者 `@dsh`、LM 模型路由（`languageModelChatProviders` 贡献点与 `dsh.lm.*`）、FIM Tab 补全（`dsh.fim.*` 与 **Set FIM API Key**）、MCP 接入（`mcp/` 与 `dsh.mcp.*`）、扩展导出 API（`exportsFace`/`callExportJournal`）、**Changes 审查子系统**（`changeTracker`/`changeTree`/`changeWatcher`/`editEventProjector` 及仅为它服务的 `dshChatClient`/`session/feedHub`/`session/transcript`、DSH 侧 `editObserver` 观察通道与 `vscode/dshEditObserved` 通知、`dsh.changes.*` 命令与视图、能力契约的 `toolObservation`/`edit-observation` 条目）、诊断与能力目录（`diagnose/`、`detection/`、`catalog/`、`capabilities`/`diagnose` 命令）、引导向导、`workspaceBinding` 旧版工作区绑定、全部 planning/evidence 文档与历史 VSIX。
+  Chat participant, LM routing, FIM, MCP, exports API, the Changes review subsystem (tracker/tree/watcher/projector plus their feed pipeline and DSH-side observer), diagnostics/catalog/detection, onboarding, the legacy workspace binding, and all planning/evidence documents were cut.
 - 能力报告契约不再要求 `lmRoute`/`fim` 特性键（`additionalProperties: false`，必填集收敛为 6 项）。
   The capability-report contract no longer requires the `lmRoute`/`fim` feature keys.
 
 ### Kept / 保留
 
 - 侧栏 webview 前端映射（含多实例面板、会话新建/切换、主题跟随、状态栏、剪贴板桥）。
-- IDE 功能：加入会话系列命令、编辑器链接、Ctrl+K / Ctrl+I 内联编辑、Changes 审查树。
+- IDE 功能：加入会话系列命令、编辑器链接、Ctrl+K / Ctrl+I 内联编辑。
 - C1 看门狗 / 心跳、孤儿清扫、Restart-Clean、配置协调器等生命周期基础设施。
 
 ### Validation / 验证
 
-- `check:w0` 门等价执行（本沙箱限制子进程管道，采用 `node --test --test-isolation=none` + 逐文件 `node --check` + 密钥扫描）：宿主 546 通过 / 1 跳过，集成包 129 通过。
-  Host suite 546 pass / 1 skip; integration suite 129 pass, under the sandbox-equivalent gates.
+- `check:w0` 门等价执行（本沙箱限制子进程管道，采用 `node --test --test-isolation=none` + 逐文件 `node --check` + 密钥扫描）：宿主 430 通过 / 1 跳过，集成包 117 通过（含 Changes 砍除后的复检）。
+  Host suite 430 pass / 1 skip; integration suite 117 pass, under the sandbox-equivalent gates (re-run after the Changes cut).
 
 ## [1.2.1] - Candidate / 候选，未发布
 

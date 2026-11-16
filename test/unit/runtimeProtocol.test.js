@@ -11,7 +11,7 @@ test('session wire fixtures exercise the deployed canonical schemas', () => {
 });
 
 test('capability reports pair their runtime version with the exact adapter', () => {
-  const features = Object.fromEntries(['workspaces', 'sessions', 'prompt', 'follow', 'cancelSession', 'toolObservation']
+  const features = Object.fromEntries(['workspaces', 'sessions', 'prompt', 'follow', 'cancelSession']
     .map((name) => [name, { state: 'available' }]));
   const report = { protocolVersion: 1, adapterId: 'dsh-0.2.2-rc.1', runtimeVersion: '0.2.2-rc.1',
     integrationVersion: '0.12.0', runtimeInstanceId: 'runtime-1', reconnectMode: 'snapshot-reconcile', features };
@@ -34,14 +34,7 @@ test('RPC allow-list preserves steer and parts, rejects extra input and wrong re
   assert.equal(contract.validateRpcResponse(response), false);
 });
 
-test('normalized evidence cannot claim another session or runtime', () => {
-  const event = { runtimeInstanceId: 'i-1', sessionId: 's-1', streamEpoch: 'e-1', deliverySeq: 2,
-    kind: 'edit-observation', observation: { observationId: 'o-1', runtimeInstanceId: 'i-1', sessionId: 's-1',
-      path: '/work/test.txt', tool: 'edit', phase: 'confirmed', origin: 'session-event', toolCallId: 'tool-1', sourceDurableSeq: '9', beforeText: null } };
-  assert.equal(contract.validateSessionUpdate(event), true);
-  assert.equal(contract.validateSessionUpdate({ ...event, sessionId: 's-2' }), false);
-  assert.equal(contract.validateSessionUpdate({ ...event, deliverySeq: NaN }), false);
-});
+
 
 test('error effects remain explicit and unsupported versions fail closed', () => {
   const error = contract.createPortError('OUTCOME_UNKNOWN', 'Remote result unknown', { effect: 'unknown' });

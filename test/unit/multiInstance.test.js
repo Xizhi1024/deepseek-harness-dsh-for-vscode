@@ -214,7 +214,7 @@ test('a failed session creation disposes the panel and surfaces the error', asyn
 
 test('surviving panel and Retry use the newly bound URL after a shared runtime restart', async (t) => {
   t.after(() => deactivate());
-  const fake = createFakeVscode({ autoStart: true, 'features.changes-review': false, 'features.chat-participant': false });
+  const fake = createFakeVscode({ autoStart: true });
   const context = { globalStorageUri: { fsPath: path.join(os.tmpdir(), 'dsh-mi-restart-' + process.pid) }, subscriptions: [] };
   const opened = [];
   fake.api.env.openExternal = async (uri) => opened.push(uri.toString());
@@ -248,7 +248,7 @@ test('surviving panel and Retry use the newly bound URL after a shared runtime r
         runtimeVersion: '0.2.2-rc.1',
         integrationVersion: require('../../runtime-integration/dsh-vscode-integration/package.json').version,
         adapterId: 'dsh-0.2.2-rc.1', reconnectMode: 'snapshot-reconcile',
-        features: Object.fromEntries(['workspaces', 'sessions', 'prompt', 'follow', 'cancelSession', 'toolObservation']
+        features: Object.fromEntries(['workspaces', 'sessions', 'prompt', 'follow', 'cancelSession']
           .map((name) => [name, { state: 'available' }])) });
     }
     const request = JSON.parse(init.body);

@@ -219,9 +219,6 @@
             "cancelSession": {
               "$ref": "#/$defs/Capability"
             },
-            "toolObservation": {
-              "$ref": "#/$defs/Capability"
-            },
             "lmRoute": {
               "$ref": "#/$defs/Capability"
             },
@@ -230,13 +227,12 @@
             }
           },
           "required": [
-      "workspaces",
-      "sessions",
-      "prompt",
-      "follow",
-      "cancelSession",
-      "toolObservation"
-    ],
+            "workspaces",
+            "sessions",
+            "prompt",
+            "follow",
+            "cancelSession"
+          ],
           "additionalProperties": false
         }
       },
@@ -518,100 +514,6 @@
         "kind",
         "content",
         "clientRequestId",
-        "tool"
-      ],
-      "additionalProperties": false
-    },
-    "EditObservation": {
-      "type": "object",
-      "properties": {
-        "observationId": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 256
-        },
-        "runtimeInstanceId": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 256
-        },
-        "sessionId": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 256
-        },
-        "path": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 32768
-        },
-        "phase": {
-          "enum": [
-            "pre-execute",
-            "confirmed"
-          ]
-        },
-        "origin": {
-          "enum": [
-            "tool-observer",
-            "session-event",
-            "filesystem"
-          ]
-        },
-        "toolCallId": {
-          "anyOf": [
-            {
-              "type": "string",
-              "minLength": 1,
-              "maxLength": 256
-            },
-            {
-              "type": "null"
-            }
-          ]
-        },
-        "sourceDurableSeq": {
-          "anyOf": [
-            {
-              "type": "string",
-              "minLength": 1,
-              "maxLength": 128
-            },
-            {
-              "type": "null"
-            }
-          ]
-        },
-        "beforeText": {
-          "anyOf": [
-            {
-              "type": "string",
-              "minLength": 0,
-              "maxLength": 1048576
-            },
-            {
-              "type": "null"
-            }
-          ]
-        },
-        "tool": {
-          "enum": [
-            "edit",
-            "write",
-            null
-          ]
-        }
-      },
-      "required": [
-        "observationId",
-        "runtimeInstanceId",
-        "sessionId",
-        "path",
-        "phase",
-        "origin",
-        "toolCallId",
-        "sourceDurableSeq",
-        "beforeText",
         "tool"
       ],
       "additionalProperties": false
@@ -1017,46 +919,6 @@
             "kind",
             "clientRequestId",
             "state"
-          ],
-          "additionalProperties": false
-        },
-        {
-          "type": "object",
-          "properties": {
-            "runtimeInstanceId": {
-              "type": "string",
-              "minLength": 1,
-              "maxLength": 256
-            },
-            "sessionId": {
-              "type": "string",
-              "minLength": 1,
-              "maxLength": 256
-            },
-            "streamEpoch": {
-              "type": "string",
-              "minLength": 1,
-              "maxLength": 256
-            },
-            "deliverySeq": {
-              "type": "integer",
-              "minimum": 1,
-              "maximum": 9007199254740991
-            },
-            "kind": {
-              "const": "edit-observation"
-            },
-            "observation": {
-              "$ref": "#/$defs/EditObservation"
-            }
-          },
-          "required": [
-            "runtimeInstanceId",
-            "sessionId",
-            "streamEpoch",
-            "deliverySeq",
-            "kind",
-            "observation"
           ],
           "additionalProperties": false
         },

@@ -133,20 +133,6 @@ export function createDsh020Adapter({ ctx, runtimeInstanceId, integrationVersion
         toolCalls.set(event.data.callId, event.data);
       }
     }
-    function observation(event) {
-      if (event.type !== 'tool/result' && event.type !== 'tool/ptc-dispatch') return null;
-      const nested = event.type === 'tool/ptc-dispatch';
-      const message = nested ? { toolCallId: event.data.subCallId, isError: event.data.isError } : event.data.message;
-      const call = nested ? event.data : toolCalls.get(message.toolCallId);
-      if (!nested) toolCalls.delete(message.toolCallId);
-      if (!call || message.isError || !['edit', 'write'].includes(call.name)) return null;
-      let args;
-      try { args = nested ? call.arguments : JSON.parse(call.arguments); } catch { return null; }
-      if (typeof args.file_path !== 'string' || !args.file_path) return null;
-      return { observationId: `${sessionId}:${event.seq}:${message.toolCallId}`, runtimeInstanceId, sessionId,
-        path: args.file_path, tool: call.name, phase: 'confirmed', origin: 'session-event', toolCallId: message.toolCallId,
-        sourceDurableSeq: String(event.seq), beforeText: null };
-    }
     function chunkPayload(chunk) {
       if (!active) fail('Assistant chunk without start');
       if (chunk.type !== 'text-delta' && chunk.type !== 'reasoning-delta') return null;
@@ -168,7 +154,6 @@ export function createDsh020Adapter({ ctx, runtimeInstanceId, integrationVersion
     async function* events() {
       try {
         const records = [];
-        const historyObservations = [];
         let historicalTurn = null;
         for (const item of first.records) {
           inspect(item.event);
@@ -181,14 +166,10 @@ export function createDsh020Adapter({ ctx, runtimeInstanceId, integrationVersion
           }
           const record = recordFor(item.event, toolCalls);
           if (record) records.push(record);
-          const evidence = observation(item.event);
-          if (evidence) historyObservations.push(evidence);
         }
         sourceCursor = first.cursor;
         yield wrap({ kind: 'snapshot', records: records.slice(-200), sourceCursor: first.cursor < 0 ? null : String(first.cursor),
           hasMore: first.hasMore || records.length > 200, window: { maxMessages: 200 } });
-        // Historical evidence keeps durable identity; downstream deduplicates it.
-        for (const evidence of historyObservations) yield wrap({ kind: 'edit-observation', observation: evidence });
         if (historicalTurn) yield wrap({ kind: 'turn-state', ...historicalTurn });
         sourceRevision = first.assistantStream?.revision ?? 0;
         const attempt = first.assistantStream?.activeAttempt;
@@ -223,8 +204,6 @@ export function createDsh020Adapter({ ctx, runtimeInstanceId, integrationVersion
             }
             // Replacements are model-surface decisions, not human transcript deletion.
             yield wrap({ kind: 'durable', durableSeq: String(event.seq), changes: record ? [{ op: 'upsert', record }] : [] });
-            const evidence = observation(event);
-            if (evidence) yield wrap({ kind: 'edit-observation', observation: evidence });
             if (event.type === 'turn/start') yield wrap({ kind: 'turn-state', clientRequestId: null, state: 'running' });
             if (event.type === 'user/message' && currentTurn !== null) yield wrap({ kind: 'turn-state', clientRequestId: correlated(), state: 'running' });
             if (event.type === 'turn/end') {
@@ -276,7 +255,6 @@ export function createDsh020Adapter({ ctx, runtimeInstanceId, integrationVersion
       return { protocolVersion: 1, adapterId, runtimeVersion, integrationVersion,
         runtimeInstanceId, reconnectMode: 'snapshot-reconcile', features: {
           workspaces: available, sessions: available, prompt: available, follow: available, cancelSession: available,
-          toolObservation: available,
         } };
     },
     listWorkspaces: async (op) => (await workspaceBaseline(op)).items.map(workspaceSummary),

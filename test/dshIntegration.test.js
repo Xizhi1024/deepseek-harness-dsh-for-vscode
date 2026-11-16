@@ -19,7 +19,7 @@ function createSourceTree(root) {
 
 test('INTEGRATION_FILES covers every runtime plugin lib file (missing-file crash guard)', () => {
   // Three production incidents (fimRoutes 1.0.2, linkRoutes gate session,
-  // editObserver C2) all shared one shape: index.js gained a static import of
+  // linkRoutes C2) all shared one shape: index.js gained a static import of
   // a new lib file that was never added to the sync manifest, so the synced
   // plugin crashed the DSH server at startup with exit 1. This test fails the
   // build the moment a new lib/*.js exists without its manifest entry.
@@ -71,12 +71,12 @@ test('installDshIntegration skips bytes-identical files (no spurious HMR churn)'
   assert.strictEqual(second.skipped, INTEGRATION_FILES.length);
 
   // A real content change must still be written (and reload) as before.
-  const changed = path.join(extension, 'runtime-integration', 'dsh-vscode-integration', 'lib', 'editObserver.js');
+  const changed = path.join(extension, 'runtime-integration', 'dsh-vscode-integration', 'lib', 'linkRoutes.js');
   fs.writeFileSync(changed, 'changed-content');
   const third = installDshIntegration(home, extension);
   assert.strictEqual(third.copied, 1);
   assert.strictEqual(third.skipped, INTEGRATION_FILES.length - 1);
-  assert.strictEqual(fs.readFileSync(path.join(third.packageRoot, 'lib', 'editObserver.js'), 'utf8'), 'changed-content');
+  assert.strictEqual(fs.readFileSync(path.join(third.packageRoot, 'lib', 'linkRoutes.js'), 'utf8'), 'changed-content');
 });
 
 test('DSH integration rejects invalid profile names with CONFIG_PROFILE_INVALID', (t) => {

@@ -78,7 +78,7 @@ function assertLoopbackBaseUrl(baseUrl) {
 
 /**
  * Build the JSON-RPC request envelope shared by the REST session methods.
- * Kept for dshChatClient's legacy stream transport (see createDshChatClient).
+ * Kept for envelope helpers shared by the session wrappers.
  *
  * @param {string} method - DSH method name.
  * @param {object} payload - Method payload.
@@ -186,7 +186,7 @@ function resolveFetchImpl(options) {
 
 /**
  * Perform the loopback POST shared by the REST session methods (legacy
- * transport used by dshChatClient's stream fallback).
+ * transport kept for callers without a RuntimeApi).
  *
  * @param {string} baseUrl - Validated loopback base URL.
  * @param {string} apiPath - API path.

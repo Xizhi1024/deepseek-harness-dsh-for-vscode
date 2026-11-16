@@ -12,8 +12,6 @@ Package entries remain `lib/index.js` and `lib/client.js`. The client descriptor
 2. `lib/adapters/dsh020.js` (with the `dsh022rc1.js` entry point) maps exact upstream public operations into workspace/session/prompt/cancel/follow capabilities. Source revision/index continuity is checked before text normalization; snapshots reconcile a newly opened stream.
 3. `lib/runtimeFacade.js` mounts authenticated `/api/vscode/v1/capabilities`, `/api/vscode/v1/rpc` and session-follow SSE. It validates payloads, bounds bodies/queues, and disposes iterators on disconnect. Long feeds are not terminated by the short RPC deadline.
 4. `contracts/runtime-v1.json`, `session-bridge-v1.json` and `validate.cjs` define and validate the normalized boundary (adapter identity `dsh-0.2.2-rc.1` only). The extension host reuses this validator through `src/protocol/runtime.js`.
-5. `lib/bridgeNotify.js` is the minimal CH1 loopback transport: it authenticates with the extension's bridge server (the initialize handshake is required — notifications from uninitialized connections are dropped) and carries outbound `vscode/dshEditObserved` notifications only. The agent-tool registration that shared the connection was cut.
-6. `lib/editObserver.js` captures pre-execution edit/write metadata and before-text when available; it always delegates through `next()`. Confirmed attribution comes from durable tool evidence. The observer alone cannot certify completion.
 
 Text prompt queue/steer semantics and session cancellation are explicit. Non-text file/image upload is not implemented as a guessed URI mapping.
 
@@ -36,7 +34,7 @@ Target initialization leaves React-owned search/composer/message DOM intact and 
 - `lib/index.js`: heartbeat watchdog, owned-window liveness, effect-scoped route/bridge cleanup. `closePolicy=never` disables the owner watchdog.
 - `lib/linkRoutes.js`: authenticated editor-open bridge with link payload validation and a custom-header browser guard.
 
-Removed with the subtraction: `lib/tools.js` (agent bridge tools), `lib/lmRoute.js`, `lib/fimRoutes.js`, `lib/compatSessionRoutes.js` (legacy REST translation) and the per-version wrappers for 0.2.0-rc.1/rc.2.
+Removed with the subtraction: `lib/tools.js` (agent bridge tools), `lib/lmRoute.js`, `lib/fimRoutes.js`, `lib/compatSessionRoutes.js`, and in the Changes follow-up `lib/editObserver.js` + `lib/bridgeNotify.js` (the edit-observation channel is gone; the bridge is request-only).
 
 ## Environment and data scope
 

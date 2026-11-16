@@ -293,7 +293,6 @@ test('FEATURE_CATALOG carries the frozen R25 layers', () => {
     'editor-links': 'L1',
     'statusbar-basic': 'L1',
     'theme-follow': 'L1',
-    'changes-review': 'L2',
     'ctrl-k': 'L2',
     'ctrl-i': 'L2',
   });

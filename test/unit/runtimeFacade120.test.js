@@ -5,8 +5,6 @@ const assert = require('node:assert/strict');
 const { EventEmitter } = require('node:events');
 const { Readable } = require('node:stream');
 const { createDshRuntimeClient } = require('../../src/runtime/client');
-const { createSessionFeedHub } = require('../../src/session/feedHub');
-const { createTranscriptState, reduceSessionUpdate } = require('../../src/session/transcript');
 const { validateSessionUpdate } = require('../../src/protocol/runtime');
 
 const identity = { runtimeInstanceId: 'runtime-1', sessionId: 'session-1', streamEpoch: 'epoch-1' };
@@ -19,46 +17,6 @@ function queue() {
   return { push(value) { values.push(value); wake?.(); wake = null; }, close() { done = true; wake?.(); wake = null; },
     async *[Symbol.asyncIterator]() { while (!done) { if (values.length) yield values.shift(); else await new Promise((resolve) => { wake = resolve; }); } } };
 }
-
-test('transcript separates transient text, durable watermark and turn completion', () => {
-  let state = reduceSessionUpdate(createTranscriptState(), snapshot);
-  state = reduceSessionUpdate(state, { kind: 'assistant-start', attemptId: 'attempt-1', revision: 1 });
-  state = reduceSessionUpdate(state, { kind: 'assistant-chunk', attemptId: 'attempt-1', revision: 1, index: 0, channel: 'answer', text: 'one' });
-  assert.equal(state.activeAttempts[0].answer, 'one');
-  assert.throws(() => reduceSessionUpdate(state, { kind: 'assistant-chunk', attemptId: 'attempt-1', revision: 1, index: 2, channel: 'answer', text: 'lost' }), { code: 'RESYNC_REQUIRED' });
-  state = reduceSessionUpdate(state, { kind: 'assistant-end', attemptId: 'attempt-1', revision: 1, outcome: 'abandoned', committedSeq: null });
-  assert.equal(state.turn, null);
-  assert.equal(state.activeAttempts.length, 0);
-  assert.equal(Object.isFrozen(state.records), true);
-});
-
-test('hub shares one stream, atomically seeds full in-flight text, and releases the last owner', async () => {
-  const source = queue();
-  let opens = 0;
-  let closes = 0;
-  const hub = createSessionFeedHub({ createRequestId: () => 'request-1', openFeed: async () => {
-    opens++;
-    return { events: source, close: async () => { closes++; source.close(); } };
-  } });
-  const a = [];
-  const b = [];
-  const consumer = (out) => ({ onBaseline: (value) => out.push(['base', value]), onUpdate: (value) => out.push(['update', value]), onError: (error) => out.push(['error', error]) });
-  const first = hub.subscribe({ instanceId: 'runtime-1', sessionId: 'session-1' }, consumer(a));
-  source.push(snapshot);
-  source.push({ ...identity, deliverySeq: 2, kind: 'assistant-start', attemptId: 'attempt-1', revision: 5 });
-  source.push({ ...identity, deliverySeq: 3, kind: 'assistant-chunk', attemptId: 'attempt-1', revision: 5, index: 0, channel: 'answer', text: 'prefix' });
-  await tick();
-  const second = hub.subscribe({ instanceId: 'runtime-1', sessionId: 'session-1' }, consumer(b));
-  assert.equal(opens, 1);
-  assert.equal(b[0][1].state.activeAttempts[0].answer, 'prefix');
-  assert.equal(b[0][1].throughDeliverySeq, 3);
-  first.release();
-  assert.equal(closes, 0);
-  second.release();
-  await hub.dispose();
-  assert.ok(closes > 0);
-  assert.equal(hub.activeFeeds, 0);
-});
 
 test('client caches the first snapshot and removes acquisition deadline after readiness', async () => {
   const timers = new Map();
@@ -125,16 +83,14 @@ test('target adapter verifies source revision/index, preserves historical replac
   let returned = false;
   const adapter = createDsh022rc1Adapter({ ctx: { workspaceController: {}, sessionController: { follow: () => ({ async *[Symbol.asyncIterator]() { try { yield* frames; } finally { returned = true; } } }) } }, runtimeVersion: '0.2.2-rc.1', integrationVersion: '0.12.0', runtimeInstanceId: 'runtime-1' });
   const feed = await adapter.openFeed('session-1', { signal: new AbortController().signal });
-  let state = createTranscriptState();
   const updates = [];
-  for await (const update of feed.events) { assert.equal(validateSessionUpdate(update), true, JSON.stringify(update)); updates.push(update); state = reduceSessionUpdate(state, update); }
+  for await (const update of feed.events) { assert.equal(validateSessionUpdate(update), true, JSON.stringify(update)); updates.push(update); }
   assert.equal(returned, true);
   assert.equal(updates.find((item) => item.kind === 'assistant-chunk').revision, 1);
   assert.equal(updates.find((item) => item.kind === 'assistant-chunk').index, 0);
-  assert.equal(state.records[0].content[0].text, 'question');
-  assert.equal(state.activeAttempts.length, 0);
-  assert.equal(state.turn.clientRequestId, 'request-1');
-  assert.equal(updates.filter((item) => item.kind === 'edit-observation').length, 1);
+  assert.ok(updates.some((item) => item.kind === 'durable' && item.changes.some((change) => change.record?.id === 'event:1')), 'durable records stream through');
+  assert.ok(updates.some((item) => item.kind === 'turn-state' && item.state === 'completed'), 'turn completion streams through');
+  assert.equal(updates.some((item) => item.kind === 'edit-observation'), false, 'edit observations no longer stream (changes subsystem cut)');
 });
 
 test('facade rejects wrong tokens and browser origins before accessing services', async () => {
@@ -153,79 +109,4 @@ test('facade rejects wrong tokens and browser origins before accessing services'
   assert.equal(calls, 0);
   facade.dispose();
   assert.equal(routes.size, 0);
-});
-
-test('confirmed durable edits deduplicate after tracker restart while distinct calls remain distinct', async () => {
-  const { createChangeTracker } = require('../../src/changeTracker');
-  const files = new Map();
-  const fsOps = { mkdirSync() {}, readFileSync(file) { if (!files.has(file)) throw new Error('ENOENT'); return files.get(file); },
-    writeFileSync(file, value) { files.set(file, value); }, renameSync(from, to) { files.set(to, files.get(from)); files.delete(from); } };
-  const options = { storageUri: { fsPath: 'D:/test-only' }, vscode: { workspace: {} }, fsOps, now: () => '2026-09-30T00:00:00.000Z' };
-  const evidence = { tool: 'edit', path: 'D:/test-only/file.txt', sessionId: 'session-1', observationId: 'session-1:20:call-1', sourceDurableSeq: '20', toolCallId: 'call-1' };
-  const tracker = createChangeTracker(options);
-  const first = await tracker.recordToolEdit(evidence);
-  const restarted = createChangeTracker(options);
-  assert.equal((await restarted.recordToolEdit(evidence)).id, first.id);
-  assert.equal(restarted.list().length, 1);
-  await restarted.recordToolEdit({ ...evidence, observationId: 'session-1:25:call-2', sourceDurableSeq: '25', toolCallId: 'call-2' });
-  assert.equal(restarted.list().length, 2);
-});
-
-test('pre-execute observations never become successful Changes entries', async () => {
-  const { createEditEventProjector } = require('../../src/editEventProjector');
-  const records = [];
-  const projector = createEditEventProjector({ recordToolEdit: (value) => records.push(value), baseUrl: null });
-  const evidence = { observationId: 'observation-1', sessionId: 'session-1', path: 'D:/file.txt', tool: 'edit', phase: 'pre-execute' };
-  projector.observe(evidence);
-  assert.equal(records.length, 0);
-  projector.observe({ ...evidence, phase: 'confirmed', sourceDurableSeq: '20' });
-  projector.observe({ ...evidence, phase: 'confirmed', sourceDurableSeq: '20' });
-  await tick();
-  assert.equal(records.length, 1);
-  projector.dispose();
-});
-
-test('target chat shows abandoned attempts as progress and appends each committed message once', async () => {
-  const { createDshChatClient } = require('../../src/dshChatClient');
-  let consumer;
-  let prompt;
-  let releases = 0;
-  const signal = new AbortController().signal;
-  const texts = [];
-  const progress = [];
-  const client = createDshChatClient({ baseUrlProvider: () => 'http://127.0.0.1:15920',
-    runtimeApiProvider: () => ({ submitPrompt: async (input) => { prompt = input; } }), runtimeInstanceIdProvider: () => 'runtime-1',
-    feedHubProvider: () => ({ subscribe(_key, value) { consumer = value; value.onBaseline({ state: { records: [], activeAttempts: [] } }); return { release() { releases++; } }; } }),
-  });
-  const done = client.streamSession({ sessionId: 'session-1', signal, onText: (text) => texts.push(text), onProgress: (text) => progress.push(text), onDone() {} });
-  await tick();
-  await client.prompt({ sessionId: 'session-1', signal, content: 'hello' });
-  consumer.onUpdate({ kind: 'turn-state', state: 'running', clientRequestId: prompt.clientRequestId });
-  consumer.onUpdate({ kind: 'assistant-chunk', channel: 'answer', text: 'discarded draft' });
-  consumer.onUpdate({ kind: 'assistant-end', outcome: 'abandoned' });
-  assert.deepEqual(texts, []);
-  assert.deepEqual(progress, ['discarded draft']);
-  const record = { id: 'event:4', kind: 'assistant', content: [{ kind: 'text', text: 'final answer' }] };
-  consumer.onUpdate({ kind: 'durable', changes: [{ op: 'upsert', record }] });
-  consumer.onUpdate({ kind: 'durable', changes: [{ op: 'upsert', record }] });
-  consumer.onUpdate({ kind: 'turn-state', state: 'completed', clientRequestId: prompt.clientRequestId });
-  await done;
-  assert.deepEqual(texts, ['final answer']);
-  assert.equal(releases, 1);
-});
-
-test('exact tool call snapshot joins in either channel order, while wrong call IDs do not join', async () => {
-  const { createEditEventProjector } = require('../../src/editEventProjector');
-  const writes = [];
-  const projector = createEditEventProjector({ recordToolEdit: (value) => writes.push(value) });
-  const evidence = { observationId: 'confirmed-1', runtimeInstanceId: 'runtime-1', sessionId: 'session-1', tool: 'edit', path: 'D:/file.txt', toolCallId: 'call-1', sourceDurableSeq: '10', beforeText: null, phase: 'confirmed' };
-  projector.observe(evidence);
-  projector.observe({ ...evidence, phase: 'pre-execute', observationId: 'pre-wrong', toolCallId: 'call-2', beforeText: 'unrelated' });
-  assert.equal(writes.length, 1);
-  projector.observe({ ...evidence, phase: 'pre-execute', observationId: 'pre-1', beforeText: 'correct before' });
-  await tick();
-  assert.equal(writes.length, 2);
-  assert.equal(writes[1].beforeText, 'correct before');
-  assert.equal(writes[1].observationId, 'confirmed-1');
-  projector.dispose();
 });

@@ -242,10 +242,7 @@ async function main() {
       const toolNames = tools.map((change) => change.record.tool.name);
       assert.ok(JSON.stringify(toolNames) === JSON.stringify(['read', 'write', 'edit']) || JSON.stringify(toolNames) === JSON.stringify(['run_code']));
       assert.ok(tools.every((change) => change.record.tool.state === 'succeeded'));
-      const observations = toolTurn.updates.filter((update) => update.kind === 'edit-observation' && update.observation.phase === 'confirmed');
-      assert.equal(observations.length, 2);
-      assert.ok(observations.every((update) => update.observation.toolCallId && update.observation.sourceDurableSeq));
-      passed('local-provider-real-tools', { tools: ['read', 'write', 'edit'], dispatch: toolNames, confirmedObservations: observations.length, terminal: toolTurn.terminal });
+      passed('local-provider-real-tools', { tools: ['read', 'write', 'edit'], dispatch: toolNames, terminal: toolTurn.terminal });
     }
     evidence.status = 'PASS';
   } catch (error) {

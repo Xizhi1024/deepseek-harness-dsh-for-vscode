@@ -86,9 +86,7 @@ function validateCapabilityReport(value) {
   return matches(value, runtime.$defs.CapabilityReport) && ADAPTER_BY_RUNTIME[value.runtimeVersion] === value.adapterId;
 }
 function validateSessionUpdate(value) {
-  if (!matches(value, runtime.$defs.SessionUpdate)) return false;
-  return value.kind !== 'edit-observation' || (value.observation.runtimeInstanceId === value.runtimeInstanceId
-    && value.observation.sessionId === value.sessionId);
+  return matches(value, runtime.$defs.SessionUpdate);
 }
 function validateVisibleTarget(value) { return matches(value, bridge.$defs.VisibleTarget, bridge); }
 function validateInsertionTicket(value) { return matches(value, bridge.$defs.InsertionTicket, bridge); }
