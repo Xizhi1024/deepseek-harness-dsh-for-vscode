@@ -1,6 +1,19 @@
 // Test-only provider backend. It replaces model generation through the public
 // LlmAdapter seam; real DSH admission, Agent, tool execution and events remain.
 import { setTimeout as delay } from 'node:timers/promises';
+import { appendFileSync } from 'node:fs';
+const DEBUG = process.env.DSH_PROVIDER_DEBUG;
+function debugDump(options) {
+  if (!DEBUG) return;
+  appendFileSync(DEBUG, JSON.stringify({
+    purpose: options.purpose,
+    tools: (options.tools || []).map((tool) => tool.name),
+    messages: (options.messages || []).map((message) => ({
+      role: message.role,
+      parts: (message.content || []).map((part) => part.type === 'text' ? { t: 'text', v: String(part.text).slice(0, 60) } : { t: part.type }),
+    })),
+  }) + '\n');
+}
 
 export const name = 'vscode-runtime-contract-provider';
 export const inject = ['llm'];
@@ -11,7 +24,13 @@ export async function apply(ctx, config) {
     async listModels(provider) { return [{ provider, id: 'deterministic', name: 'Deterministic local fixture', inputModalities: ['text'] }]; }
     async resolveModel(provider, id) { return { provider, id, name: id, inputModalities: ['text'], context: { contextWindow: 131072 } }; }
     async *stream(options) {
-      const userIndex = options.messages.findLastIndex((message) => message.role === 'user' && message.content?.some((part) => part.type === 'text' && part.text.includes('probe-')));
+      debugDump(options);
+      // 0.2.2-rc.1 splices runtime-context injections after the prompt; their
+      // text can contain the probe's own cwd ("...dsh-probe-evidence...").
+      // Match the EXACT scripted markers instead of any 'probe-' substring.
+      const MARKERS = ['probe-stream', 'probe-cancel', 'probe-tool'];
+      const userIndex = options.messages.findIndex((message) => message.role === 'user'
+        && message.content?.some((part) => part.type === 'text' && MARKERS.includes(part.text)));
       const prompt = (options.messages[userIndex]?.content || []).filter((part) => part.type === 'text').map((part) => part.text).join('');
       if (options.purpose !== 'session-title' && prompt.includes('probe-tool')) {
         const count = options.messages.slice(userIndex + 1).filter((message) => message.role === 'tool').length;

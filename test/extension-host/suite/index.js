@@ -18,14 +18,16 @@ async function run() {
     'dsh.focusSidebar',
     'dsh.addActiveFile',
     'dsh.addActiveSelection',
-    'dsh.addFileToThread',
     'dsh.addSelectionToThread',
+    'dsh.addFileToThread',
+    'dsh.addFolderToThread',
     'dsh.addProblems',
     'dsh.newSession',
     'dsh.switchSession',
-    'dsh.capabilities',
+    'dsh.openSessionHistory',
     'dsh.cleanupOrphans',
-    'dsh.diagnose',
+    'dsh.restartClean',
+    'dsh.newInstance',
   ];
   for (const command of expectedCommands) {
     assert.ok(commands.includes(command), `registered command is missing: ${command}`);

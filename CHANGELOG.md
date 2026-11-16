@@ -31,8 +31,10 @@ All notable changes to this project are documented here, following [Keep a Chang
 
 ### Validation / 验证
 
-- `check:w0` 门等价执行（本沙箱限制子进程管道，采用 `node --test --test-isolation=none` + 逐文件 `node --check` + 密钥扫描）：宿主 430 通过 / 1 跳过，集成包 117 通过（含 Changes 砍除后的复检）。
-  Host suite 430 pass / 1 skip; integration suite 117 pass, under the sandbox-equivalent gates (re-run after the Changes cut).
+- 单元/集成测试逐文件复跑：64 文件 517 通过 0 失败；`check:w0` 门等价执行（宿主 430 通过 / 1 跳过，集成包 117 通过）。
+  Per-file suites: 64 files, 517 pass, 0 fail; sandbox-equivalent check:w0 gates green.
+- **真实运行时端到端**（npm 安装的 DSH `0.2.2-rc.1`，本地 node 24.11.1）：契约探针 13/13 通过（认证握手、cookie 会话、能力面 5 特性、工作区/会话生命周期、流式与主动取消、read/write/edit 真实工具落盘）；生命周期探针 3/3 通过（10 次真实启停、双实例隔离、未验证版本预启动门）；真实 VS Code 1.106 扩展宿主冒烟通过（激活 + 16 命令注册证明）；VSIX 打包验证（81 文件无夹带）。修复测试设施两处：provider 标记改为精确匹配（0.2.2 会注入含 cwd 的 runtime-context，旧 `includes('probe-')` 会误命中证据目录路径）；周期探针增加端口递增重试（Windows 动态端口保留导致偶发 EACCES）。
+  Real-runtime E2E against an npm-installed 0.2.2-rc.1: contract probe 13/13, lifecycle probe 3/3, VS Code 1.106 extension-host smoke, and a clean 81-file VSIX.
 
 ## [1.2.1] - Candidate / 候选，未发布
 

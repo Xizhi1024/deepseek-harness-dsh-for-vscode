@@ -211,7 +211,19 @@ async function main() {
       const owner = await fixture('cycle-owner');
       const cycles = [];
       for (let index = 1; index <= 10; index++) {
-        const lease = await owner.supervisor.ensure(owner.identity, op());
+        // Windows can deny binding a specific ephemeral port (dynamic port
+        // reservations, firewall) even though the port probe accepted it;
+        // retry the same cycle with the next port so transient EACCES
+        // startup failures never mask the lifecycle behavior under test.
+        let lease;
+        for (let attempt = 0; ; attempt++) {
+          try { lease = await owner.supervisor.ensure(owner.identity, op()); break; }
+          catch (error) {
+            if (attempt >= 4 || error?.code !== 'NOT_READY') throw error;
+            owner.launch.port += 1;
+            console.log(JSON.stringify({ status: 'RETRY', cycle: index, attempt: attempt + 1, port: owner.launch.port }));
+          }
+        }
         const pid = owner.server.pid;
         assert.equal(lease.owned, true);
         assert.equal((await owner.supervisor.ensure(owner.identity, op())).instanceId, lease.instanceId);

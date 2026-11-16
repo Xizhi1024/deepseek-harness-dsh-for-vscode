@@ -30,7 +30,7 @@ function deploymentFiles(directory, prefix = '') {
 }
 function sanitizedChildEnv(env) {
   // Child tests inherit system launch essentials, never personal provider keys.
-  const allowed = /^(?:PATH|PATHEXT|SystemRoot|ComSpec|WINDIR|TEMP|TMP|PROCESSOR_ARCHITECTURE|NUMBER_OF_PROCESSORS|DSH_HOME|DSH_TEXT_EDITOR|DSH_VSCODE_API_TOKEN|DSH_VSCODE_RUNTIME_INSTANCE_ID|DSH_VSCODE_RUNTIME_VERSION)$/i;
+  const allowed = /^(?:PATH|PATHEXT|SystemRoot|ComSpec|WINDIR|TEMP|TMP|PROCESSOR_ARCHITECTURE|NUMBER_OF_PROCESSORS|DSH_PROVIDER_DEBUGRS|DSH_HOME|DSH_TEXT_EDITOR|DSH_VSCODE_API_TOKEN|DSH_VSCODE_RUNTIME_INSTANCE_ID|DSH_VSCODE_RUNTIME_VERSION)$/i;
   return Object.fromEntries(Object.entries(env).filter(([name, value]) => allowed.test(name) && value !== undefined));
 }
 async function freePort() {
@@ -235,6 +235,10 @@ async function main() {
       passed('local-provider-active-cancel', { terminal: cancelled.terminal });
       stage = 'local-provider-tools';
       const toolTurn = await runTurn('probe-tool');
+      if (process.env.DSH_PROBE_DUMP_UPDATES) {
+        // Diagnostic path: persist the raw normalized updates of the tool turn.
+        fs.writeFileSync(process.env.DSH_PROBE_DUMP_UPDATES, JSON.stringify(toolTurn.updates, null, 1));
+      }
       evidence.toolProbe = toolTurn.updates.flatMap((update) => update.kind === 'durable' ? update.changes : []).filter((change) => change.op === 'upsert' && change.record.kind === 'tool').map((change) => ({ tool: change.record.tool, content: change.record.content }));
       assert.equal(toolTurn.terminal, 'completed');
       assert.equal(fs.readFileSync(path.join(workspace, 'probe-tool.txt'), 'utf8'), 'after\n');

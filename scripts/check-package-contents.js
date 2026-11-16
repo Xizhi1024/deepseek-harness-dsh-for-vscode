@@ -35,6 +35,7 @@ const forbidden = [
   /^\.vscode(?:-test)?\//i,
   /^ci\//i,
   /^docs\//i,
+  /^\.tmp-/i,
   /^scripts\//i,
   /^test\//i,
   /(?:^|\/)node_modules\//i,
