@@ -54,9 +54,10 @@ function initializeFrame(server, id = 1, overrides = {}) {
   };
 }
 
-test('protocol v3 advertises the frozen 35-method table including extensions/callExport', () => {
-  assert.strictEqual(METHODS_BY_VERSION[3].length, 35);
-  assert.ok(METHODS_BY_VERSION[3].includes('vscode/extensions/callExport'));
+test('protocol tables carry only the document-open method after the subtraction', () => {
+  for (const version of [1, 2, 3]) {
+    assert.deepStrictEqual([...METHODS_BY_VERSION[version]], ['vscode/editor/open']);
+  }
 });
 
 test('VersionedBridgeServer authenticates, negotiates, and dispatches only allowed methods', async (t) => {
@@ -64,7 +65,7 @@ test('VersionedBridgeServer authenticates, negotiates, and dispatches only allow
     serverVersion: '0.3.1',
     workspace: { windowId: 'w1', trusted: true, kind: 'local', folders: [] },
     handlers: {
-      'vscode/editor/getContext': async (params) => ({ revision: 2, attachments: [], echo: params }),
+      'vscode/editor/open': async (params) => ({ opened: true, echo: params }),
     },
   }).start();
   t.after(() => server.close());
@@ -75,11 +76,11 @@ test('VersionedBridgeServer authenticates, negotiates, and dispatches only allow
   const initialized = await peer.next();
   assert.strictEqual(initialized.result.protocolVersion, 1);
   assert.strictEqual(initialized.result.serverInfo.version, '0.3.1');
-  assert.deepStrictEqual(initialized.result.methods, ['vscode/editor/getContext']);
+  assert.deepStrictEqual(initialized.result.methods, ['vscode/editor/open']);
   await server.waitForInitialized(100);
 
-  peer.send({ jsonrpc: '2.0', id: 2, method: 'vscode/editor/getContext', params: { attachmentIds: ['a'] } });
-  assert.deepStrictEqual((await peer.next()).result.echo, { attachmentIds: ['a'] });
+  peer.send({ jsonrpc: '2.0', id: 2, method: 'vscode/editor/open', params: { document: { uri: 'file:///ws/a.ts' } } });
+  assert.deepStrictEqual((await peer.next()).result.echo, { document: { uri: 'file:///ws/a.ts' } });
 
   peer.send({ jsonrpc: '2.0', id: 3, method: 'vscode/command/execute', params: {} });
   assert.strictEqual((await peer.next()).error.data.code, 'VSCODE_METHOD_NOT_ALLOWED');
@@ -91,7 +92,7 @@ test('VersionedBridgeServer rejects pre-init, wrong token, and incompatible vers
 
   const preinit = client(server.port);
   t.after(() => preinit.close());
-  preinit.send({ jsonrpc: '2.0', id: 1, method: 'vscode/editor/getContext', params: {} });
+  preinit.send({ jsonrpc: '2.0', id: 1, method: 'vscode/editor/open', params: {} });
   assert.strictEqual((await preinit.next()).error.data.code, 'VSCODE_NOT_INITIALIZED');
 
   const badToken = client(server.port);
@@ -110,7 +111,7 @@ test('VersionedBridgeServer enforces frame bytes and per-request cancellation', 
   const server = await new VersionedBridgeServer({
     requestTimeoutMs: 5000,
     handlers: {
-      'vscode/editor/getContext': async (_params, { signal }) => new Promise((_resolve, reject) => {
+      'vscode/editor/open': async (_params, { signal }) => new Promise((_resolve, reject) => {
         signal.addEventListener('abort', () => {
           aborted = true;
           reject(signal.reason);
@@ -124,7 +125,7 @@ test('VersionedBridgeServer enforces frame bytes and per-request cancellation', 
   t.after(() => peer.close());
   peer.send(initializeFrame(server));
   await peer.next();
-  peer.send({ jsonrpc: '2.0', id: 'slow', method: 'vscode/editor/getContext', params: {} });
+  peer.send({ jsonrpc: '2.0', id: 'slow', method: 'vscode/editor/open', params: {} });
   peer.send({ jsonrpc: '2.0', method: '$/cancelRequest', params: { id: 'slow' } });
   const cancelled = await peer.next();
   assert.strictEqual(cancelled.error.data.code, 'VSCODE_REQUEST_CANCELLED');

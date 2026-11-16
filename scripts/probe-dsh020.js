@@ -2,8 +2,10 @@
 
 // node scripts/probe-dsh020.js <absolute-installed-dsh-package-root> <absolute-evidence-directory> --target <exact-version> [--with-local-provider]
 // This is a real runtime contract probe, not installed VSIX/UI acceptance.
-// The target version is explicit so rc.2 evidence can never be produced by
-// quietly substituting a version string; each run records what it probed.
+// The target version is explicit (supported targets live in
+// src/runtime/compatibility.js — currently DSH 0.2.2-rc.1 only); each run
+// records what it probed so evidence can never be produced by quietly
+// substituting a version string.
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
@@ -96,7 +98,7 @@ async function main() {
     if (withModel) {
       const fixtureRoot = path.join(home, 'profiles', profileName, 'node_modules', 'vscode-contract-provider');
       fs.mkdirSync(fixtureRoot, { recursive: true });
-      fs.copyFileSync(path.join(__dirname, 'fixtures/dsh020rc1-provider.mjs'), path.join(fixtureRoot, 'index.mjs'));
+      fs.copyFileSync(path.join(__dirname, 'fixtures/dsh-target-provider.mjs'), path.join(fixtureRoot, 'index.mjs'));
       fs.writeFileSync(path.join(fixtureRoot, 'package.json'), JSON.stringify({ name: 'vscode-contract-provider', version: '1.0.0', type: 'module', main: 'index.mjs' }));
       // dsh-llm is a sibling in staging trees and a nested dependency in
       // global installs; resolve the first copy that actually exists.

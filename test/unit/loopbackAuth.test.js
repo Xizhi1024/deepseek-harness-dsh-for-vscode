@@ -4,7 +4,6 @@ const test = require('node:test');
 const http = require('node:http');
 const { loopbackFetch, exchangeLaunchCookie } = require('../../src/loopbackAuth');
 const { ServerManager } = require('../../src/serverManager');
-const { listSessions } = require('../../src/sessionNavigation');
 
 test('rc.1 cookie exchange works for health and session API; token never reaches API', async (t) => {
   const paths = [];
@@ -29,7 +28,12 @@ test('rc.1 cookie exchange works for health and session API; token never reaches
   t.after(() => { server.closeAllConnections(); server.close(); });
   const base = `http://127.0.0.1:${server.address().port}/?token=synthetic`; // allow-secret-scan
   assert.equal(await new ServerManager().healthCheck(base), true);
-  assert.deepEqual(await listSessions(base), []);
+  // The loopback POST must ride the exchanged cookie; the token itself must
+  // never reach the API path (sessionNavigation's REST fallback is gone, so
+  // drive loopbackFetch directly here).
+  const response = await loopbackFetch(base, '/api/session.list', { method: 'POST' });
+  assert.equal(response.status, 200);
+  assert.deepEqual(JSON.parse(await response.text()), { result: { ok: true, value: { items: [] } } });
   assert.deepEqual(paths, ['/?token=synthetic', '/', '/?token=synthetic', '/api/session.list']); // allow-secret-scan
 });
 

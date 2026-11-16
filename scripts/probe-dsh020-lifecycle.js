@@ -71,7 +71,7 @@ async function main() {
   assert.ok(path.isAbsolute(packageRoot || '') && path.isAbsolute(outputRoot || ''));
   assert.ok(['steady', 'lifecycle'].includes(mode));
   const manifest = JSON.parse(fs.readFileSync(path.join(packageRoot, 'package.json'), 'utf8'));
-  assert.equal(manifest.name, '@deepseek-ai/dsh'); assert.equal(manifest.version, target || '0.2.0-rc.1');
+  assert.equal(manifest.name, '@deepseek-ai/dsh'); assert.equal(manifest.version, target || '0.2.2-rc.1');
   await verifyNodeRuntime(process.execPath);
   const extensionRoot = path.resolve(__dirname, '..');
   const integrationRoot = path.join(extensionRoot, 'runtime-integration/dsh-vscode-integration');
@@ -271,8 +271,9 @@ async function main() {
         trustedEndpointSelection: 'Test-only DI supplies owner credentials to a real borrowed ServerManager probe; no general external discovery is claimed.' });
 
       const gate = await fixture('failure-gates');
-      // rc.2 is a supported target now; the gate case stays on a version that
-      // has no adapter, which is exactly what it exists to prove.
+      // The subtraction keeps exactly one supported target; the gate case
+      // stays on a version that has no adapter, which is exactly what it
+      // exists to prove.
       await assert.rejects(gate.supervisor.ensure({ ...gate.identity, runtimeVersion: '0.2.0-rc.3' }, op()), { code: 'UNSUPPORTED_RUNTIME' });
       await assert.rejects(gate.supervisor.ensure({ ...gate.identity, executablePath: path.join(runRoot, 'missing-node.exe') }, op()),
         (error) => error.code === 'UNSUPPORTED_RUNTIME');

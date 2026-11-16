@@ -1,10 +1,12 @@
 'use strict';
 
 // Cross-pairing regression: the REAL VersionedBridgeServer against the REAL
-// integration-package bridge client (tools.js). Both sides were previously
-// only tested against fakes, which is exactly how the v3 initialize crash
-// shipped: the server threw on the notifications table, the void-ed async
-// dispatch swallowed it, and the client hung waiting for a reply.
+// integration-package bridge client (lib/bridgeNotify.js — the notification-only
+// transport the edit observer uses since the agent-tool registration was cut).
+// Both sides were previously only tested against fakes, which is exactly how
+// the v3 initialize crash shipped: the server threw on the notifications
+// table, the void-ed async dispatch swallowed it, and the client hung waiting
+// for a reply.
 
 const assert = require('node:assert/strict');
 const test = require('node:test');
@@ -22,51 +24,51 @@ test('notification tables cover every advertised protocol version', () => {
   assert.deepStrictEqual(
     NOTIFICATIONS_BY_VERSION[3],
     [...NOTIFICATIONS_BY_VERSION[2], 'vscode/dshEditObserved'],
-    'v3 carries the v2 push set plus the C2 edit-observation notification',
+    'v3 carries the C2 edit-observation notification',
   );
 });
 
-test('real server x real integration client: initialize answers and tools register', async () => {
-  const handlers = {
-    'vscode/editor/getContext': async () => ({ ok: true }),
-    'vscode/workspace/findFiles': async () => ({ files: [] }),
-  };
-  const server = new VersionedBridgeServer({ handlers, serverVersion: 'cross-test' });
+test('real server x real integration notify client: initialize answers and dshEditObserved lands', async () => {
+  const observed = [];
+  const server = new VersionedBridgeServer({
+    serverVersion: 'cross-test',
+    handlers: {},
+    onDshEditObserved: (params) => observed.push(params),
+  });
   await server.start();
-  const [{ createBridgeTools }, net] = await Promise.all([
-    import('../runtime-integration/dsh-vscode-integration/lib/tools.js'),
+  const [{ createBridgeNotify }, net] = await Promise.all([
+    import('../runtime-integration/dsh-vscode-integration/lib/bridgeNotify.js'),
     import('node:net'),
   ]);
 
-  const registered = [];
-  const ctx = {
-    tools: {
-      register(tool) { registered.push(tool); return () => {}; },
-    },
-  };
-  const client = createBridgeTools({
+  const handle = createBridgeNotify({
     env: { ...server.env },
-    ctx,
     net,
-    version: 'cross-test',
     backoffMs: [50, 50, 50],
     log: () => {},
-  });
-  const handle = client.start();
+  }).start();
   assert.strictEqual(handle.running, true);
 
   try {
+    const payload = {
+      tool: 'edit',
+      path: 'D:\\cross\\pair.ts',
+      sessionId: 'session-cross',
+      size: 3,
+      truncated: false,
+    };
+    // notify() reports false until the authenticated generation is live.
     const deadline = Date.now() + 5000;
-    while (registered.length < 2 && Date.now() < deadline) {
-      await new Promise((resolve) => setTimeout(resolve, 50));
+    let sent = false;
+    while (!sent && Date.now() < deadline) {
+      sent = handle.notify('vscode/dshEditObserved', payload);
+      if (!sent) await new Promise((resolve) => setTimeout(resolve, 25));
     }
-    const names = registered.map((tool) => tool && tool.name).sort();
-    assert.deepStrictEqual(names, ['vscode_editor_get_context', 'vscode_workspace_find_files']);
-
-    // Round-trip one real request through the real pair.
-    const tool = registered.find((entry) => entry && entry.name === 'vscode_editor_get_context');
-    const result = await tool.execute({}, {});
-    assert.deepStrictEqual(result, { ok: true });
+    assert.strictEqual(sent, true, 'the notify client must reach the initialized state');
+    while (observed.length < 1 && Date.now() < deadline) {
+      await new Promise((resolve) => setTimeout(resolve, 25));
+    }
+    assert.deepStrictEqual(observed, [payload]);
   } finally {
     handle.stop();
     await server.close();

@@ -50,7 +50,6 @@ test('workspace context reads normalized settings and stable storage path', () =
     autoStart: false,
     profile: 'vscode',
     closePolicy: 'never',
-    runtimeManifestUrl: '',
     executablePath: '',
     launchMethod: 'auto',
     launchCommand: 'dsh',

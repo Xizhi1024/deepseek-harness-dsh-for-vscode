@@ -2,9 +2,7 @@
 
 ## Scope and status
 
-Plain CommonJS extension host, zero npm dependencies, VS Code desktop ≥ 1.106. Extension **1.2.1 candidate** bundles **dsh-vscode-integration 0.11.0**. Runtime selection is exact: target DSH `0.2.0-rc.1` and `0.2.0-rc.2` (per-version adapters from one descriptor table in `src/runtime/compatibility.js`), legacy `0.1.2-rc.1`; unknown versions do not inherit integration support.
-
-The candidate includes the 1.1.8 watcher, focus and search fixes. Runtime/browser probes have passed search/IME, prompt/cancel/tools, 601-second steady-state and ten start/stop cycles. Installed-VSIX validation is in progress; [final validation handoff](HANDOFF-1.2.0-VALIDATION.md) controls acceptance claims.
+Plain CommonJS extension host, zero npm dependencies, VS Code desktop ≥ 1.106. Extension **2.0.0** (the IDE-core subtraction) bundles **dsh-vscode-integration 0.12.0**. Runtime selection is exact and single-version: target DSH `0.2.2-rc.1` only (descriptor table in `src/runtime/compatibility.js`); `0.2.0-rc.x` and the legacy `0.1.2-rc.1` line are intentionally unsupported. The product is exactly three things: the DSH web frontend mapped into the VS Code sidebar, the locally resolved latest runtime underneath it, and a small IDE feature set (add-to-thread, editor links, Ctrl+K/I inline edit, changes review).
 
 ## Entry points
 
@@ -15,12 +13,11 @@ The candidate includes the 1.1.8 watcher, focus and search fixes. Runtime/browse
 
 ## Architecture and ownership
 
-1. **Runtime**: `src/runtime/{identity,compatibility,supervisor,client}.js` own exact identity, child Node checks, preparation, authentication, lifecycle and facade transport. Existing resolver/provisioner/serverManager modules provide runtime discovery and process operations. Target profiles add `-dsh020rc1`/`-dsh020rc2` per version; profiles separate plugin configuration, not home-level sessions or credentials.
-2. **Session**: `src/session/{feedHub,transcript,coordinator,browserProxy}.js` own shared subscriptions, snapshot reconciliation, temporary/durable text, workspace membership, visible target identity and attachment tickets. Domain wrappers use injected target APIs, retaining their legacy signatures.
-3. **Target host adapter**: integration `runtimeFacade.js` exposes authenticated `/api/vscode/v1`; `adapters/dsh020.js` (shared factory) plus per-version wrappers `dsh020rc1.js`/`dsh020rc2.js` map public session/workspace controllers and exact source events. It does not mount the legacy REST translation layer.
-4. **Browser surface**: `webviewHtml.js` owns the iframe shell identity/origin checks; the flat client chunks adapt public DSH UI services and handle versioned messages. Navigation changes sessions without replacing the iframe. Attachments target only the main Conversation; expanded internal rightbar refuses insertion (A07 partial).
-5. **Changes/chat**: confirmed tool evidence flows through `editEventProjector` into persistent `changeTracker` and snapshot-aware `changeTree`. Unknown filesystem changes remain external. `@dsh` uses progress for temporary generation and appends committed text only; native DSH UI streams normally.
-6. **Existing bridges/features**: CH1 tool bridge, textDocumentBridge, authenticated web proxy, feature registry, LM/FIM/MCP and editor/terminal/UI functions retain separate responsibilities. Optional configuration is not a claim of target certification.
+1. **Runtime**: `src/runtime/{identity,compatibility,supervisor,client}.js` own exact identity, child Node checks, preparation, authentication, lifecycle and facade transport. `src/localRuntimeResolver.js` (with the absorbed shim-discovery layer) and `src/launchMethodResolver.js` resolve the locally installed package or the `dsh` CLI; the provisioning/download pipeline was removed. `src/serverManager.js` keeps low-level process, port, health, ownership and registry operations. `src/{dshHome,profileScaffold,embedOverlay,dshIntegration,hmrGuard}.js` own home/profile selection, overlay, content-aware integration sync and the HMR guard. Target profile suffix: `-dsh022rc1`.
+2. **Session**: `src/session/{feedHub,transcript,coordinator,browserProxy}.js` own shared subscriptions, snapshot reconciliation, workspace membership and the host end of the versioned browser protocol. `src/sessionNavigation.js` wraps the public session controllers through the injected RuntimeApi (fails closed without one); `src/dshChatClient.js` provides the prompt/stream path consumed by the edit-event projector.
+3. **Target host adapter**: integration `runtimeFacade.js` exposes authenticated `/api/vscode/v1`; `adapters/dsh022rc1.js` over the shared `adapters/dsh020.js` factory maps the public session/workspace controllers and the exact source events.
+4. **Browser surface**: `webviewHtml.js` owns the iframe shell identity/origin checks; the flat client chunks adapt public DSH UI services and handle versioned messages. Navigation changes sessions without replacing the iframe. Attachments target only the main Conversation (A07 partial).
+5. **Changes/chat**: confirmed tool evidence flows through `editEventProjector` into persistent `changeTracker` and snapshot-aware `changeTree`. The DSH-side edit observer reaches the host through the minimal notification-only CH1 transport (`runtime-integration/.../lib/bridgeNotify.js` → `vscode/dshEditObserved`); the v3 request-handler surface is frozen to `vscode/editor/open` (editor links).
 
 DI factories, frozen values, bounded queues, fail-closed validation and explicit disposal remain the implementation conventions.
 
@@ -31,24 +28,13 @@ DI factories, frozen values, bounded queues, fail-closed validation and explicit
 | `src/` | Host composition and domain services | [Map](src/codemap.md) |
 | `src/runtime/` | Exact runtime identity, supervisor and facade client | Host map |
 | `src/session/` | Transcript/feed/coordinator/browser proxy | Host map |
-| `src/protocol/` | Protocol contracts and shared validator boundary | [Map](src/protocol/codemap.md) |
-| `src/bridge/` | CH1 v3 handlers | [Map](src/bridge/codemap.md) |
-| `src/ch1/` | Bounded notification coalescing | [Map](src/ch1/codemap.md) |
-| `src/ch2/` | Workspace wrapper and legacy transport | [Map](src/ch2/codemap.md) |
-| `src/context/` | Workspace binding and focus state | [Map](src/context/codemap.md) |
-| `src/commands/` | Injected command implementations | [Map](src/commands/codemap.md) |
-| `src/adapters/` | Optional capability abstractions | [Map](src/adapters/codemap.md) |
-| `src/catalog/` | Plugin catalog | [Map](src/catalog/codemap.md) |
-| `src/detection/` | Plugin/profile detection | [Map](src/detection/codemap.md) |
-| `src/diagnose/` | Diagnostics | [Map](src/diagnose/codemap.md) |
-| `src/mcp/` | MCP consumption | [Map](src/mcp/codemap.md) |
+| `src/protocol/` | Protocol contracts and shared validator boundary | Host map |
+| `src/commands/` | Injected command implementations | Host map |
 | `runtime-integration/` | Vendored package synchronization | [Map](runtime-integration/codemap.md) |
 | Integration package | DSH host/browser adapters | [Map](runtime-integration/dsh-vscode-integration/codemap.md) |
 
 ## Verification and boundaries
 
-- Planned next work: [full IDE experience](PLAN-FULL-IDE-EXPERIENCE.md) and [profile/plugin contracts](PLAN-VSCODE-PROFILE-PLUGIN-CONTRACTS.md). These specify settings-controlled profile startup, plugin feature switches, plugin-owned DSH UI and new IDE services; they are not implemented capabilities.
-
-- `npm run check:w0`: lint, unit tests, package and secrets gates; `scripts/probe-dsh020.js --target <version>` exercises an isolated real runtime.
-- [Architecture contracts](PLAN-1.2.0-ARCHITECTURE-CONTRACTS.md), [implementation plan](PLAN-1.2.0-DSH-0.2.0-rc.1.md), [host mapping evidence](HANDOFF-1.2.0-HOST-CONTRACTS.md), [final validation](HANDOFF-1.2.0-VALIDATION.md); rc.2 adaptation evidence: `evidence/dsh020rc2/` and [HANDOFF-1.2.1-DSH-0.2.0-rc.2.md](HANDOFF-1.2.1-DSH-0.2.0-rc.2.md).
-- Non-text file/image prompt upload, FIM and the complete optional-feature matrix are not certified. Candidate builds and installed-state tests do not imply Marketplace publication or replacement of the user's daily installation.
+- `npm run check:w0`: lint, unit tests, package and secrets gates; `scripts/probe-dsh020.js --target 0.2.2-rc.1` exercises an isolated real runtime (changes/lifecycle probes share the harness).
+- Installed-state VSIX acceptance and browser-UI acceptance are not part of this round's evidence.
+- Non-text file/image prompt upload is not certified; FIM, LM routing, MCP, the chat participant and the exports API were removed outright in 2.0.0.

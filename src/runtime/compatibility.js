@@ -2,22 +2,20 @@
 
 const { execFile } = require('node:child_process');
 
-const TARGET_VERSION = '0.2.0-rc.2';
-const LEGACY_VERSION = '0.1.2-rc.1';
+const TARGET_VERSION = '0.2.2-rc.1';
 const NODE_RANGE = '^22.19.0 || >=24.0.0';
 
 /**
  * Exact version descriptors: one entry per runtime this extension has a
  * verified adapter for. `line` selects the launch path ('target' uses the
- * runtime supervisor and facade; 'legacy' the manager path), `profileSuffix`
- * separates target plugin copies so they never overwrite each other, and
- * `adapterId` is the identity pair half reported by capabilities and the
- * browser handshake. Unknown versions map to no descriptor and are rejected.
+ * runtime supervisor and facade), `profileSuffix` separates the target
+ * plugin copy, and `adapterId` is the identity pair half reported by
+ * capabilities and the browser handshake. Unknown versions map to no
+ * descriptor and are rejected. The subtraction keeps exactly one target:
+ * DSH 0.2.2-rc.1; older versions are intentionally unsupported.
  */
 const RUNTIME_DESCRIPTORS = Object.freeze({
-  '0.1.2-rc.1': Object.freeze({ adapterId: 'legacy-0.1.2-rc.1', line: 'legacy', profileSuffix: '' }),
-  '0.2.0-rc.1': Object.freeze({ adapterId: 'dsh-0.2.0-rc.1', line: 'target', profileSuffix: '-dsh020rc1' }),
-  '0.2.0-rc.2': Object.freeze({ adapterId: 'dsh-0.2.0-rc.2', line: 'target', profileSuffix: '-dsh020rc2' }),
+  '0.2.2-rc.1': Object.freeze({ adapterId: 'dsh-0.2.2-rc.1', line: 'target', profileSuffix: '-dsh022rc1' }),
 });
 
 const TARGET_VERSIONS = Object.freeze(Object.entries(RUNTIME_DESCRIPTORS)
@@ -88,8 +86,8 @@ function assertCapabilityIdentity(report, identity, instanceId) {
 }
 
 module.exports = {
-  TARGET_VERSION, LEGACY_VERSION, TARGET_VERSIONS, SUPPORTED_VERSIONS, TARGET_ADAPTERS,
-  TARGET_ADAPTER: RUNTIME_DESCRIPTORS[TARGET_VERSION].adapterId, LEGACY_ADAPTER: RUNTIME_DESCRIPTORS[LEGACY_VERSION].adapterId,
+  TARGET_VERSION, TARGET_VERSIONS, SUPPORTED_VERSIONS, TARGET_ADAPTERS,
+  TARGET_ADAPTER: RUNTIME_DESCRIPTORS[TARGET_VERSION].adapterId,
   RUNTIME_DESCRIPTORS, NODE_RANGE,
   runtimeDescriptor, runtimeCompatibility, isTargetRuntimeVersion, portError, supportsTargetNode, verifyNodeRuntime, assertCapabilityIdentity,
 };

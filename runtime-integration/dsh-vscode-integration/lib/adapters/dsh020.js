@@ -10,11 +10,11 @@ const workspaceSummary = (item) => ({ id: item.workspaceId, rootPath: item.path,
  * Exact target runtime identities this package has an adapter for. Mirrors
  * contracts/runtime-v1.json (CapabilityReport.adapterId enum) and the
  * extension's src/runtime/compatibility.js RUNTIME_DESCRIPTORS — the three
- * must not drift. One entry per exact version; never a range.
+ * must not drift. One entry per exact version; never a range. The
+ * subtraction keeps exactly one target: DSH 0.2.2-rc.1.
  */
 export const TARGET_RUNTIME_IDENTITIES = Object.freeze({
-  '0.2.0-rc.1': 'dsh-0.2.0-rc.1',
-  '0.2.0-rc.2': 'dsh-0.2.0-rc.2',
+  '0.2.2-rc.1': 'dsh-0.2.2-rc.1',
 });
 
 /** Expand only the compact record vocabulary published by the pinned dsh-llm. */
@@ -60,10 +60,13 @@ function recordFor(event, toolCalls) {
 }
 
 /**
- * Shared target-line host adapter for exact DSH 0.2.0 runtimes. The per-version
- * entry points (dsh020rc1.js / dsh020rc2.js) freeze the identity pair; this
- * factory never guesses one and rejects any (runtimeVersion, adapterId) pair
- * that is not in TARGET_RUNTIME_IDENTITIES.
+ * Shared target-line host adapter for the exact DSH runtimes this package
+ * supports (factory shape unchanged from the 0.2.0 line; the surface it
+ * binds — sessionController/workspaceController vocabulary — was verified
+ * against the installed 0.2.2-rc.1 controllers). The per-version entry
+ * point (dsh022rc1.js) freezes the identity pair; this factory never
+ * guesses one and rejects any (runtimeVersion, adapterId) pair that is not
+ * in TARGET_RUNTIME_IDENTITIES.
  */
 export function createDsh020Adapter({ ctx, runtimeInstanceId, integrationVersion, runtimeVersion, adapterId }) {
   if (typeof runtimeVersion !== 'string' || TARGET_RUNTIME_IDENTITIES[runtimeVersion] !== adapterId) {
@@ -274,8 +277,6 @@ export function createDsh020Adapter({ ctx, runtimeInstanceId, integrationVersion
         runtimeInstanceId, reconnectMode: 'snapshot-reconcile', features: {
           workspaces: available, sessions: available, prompt: available, follow: available, cancelSession: available,
           toolObservation: available,
-          lmRoute: { state: 'unverified', reason: 'Optional LM routing requires separate provider validation' },
-          fim: { state: 'unverified', reason: 'Optional FIM requires separate provider validation' },
         } };
     },
     listWorkspaces: async (op) => (await workspaceBaseline(op)).items.map(workspaceSummary),

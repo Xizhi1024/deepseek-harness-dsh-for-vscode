@@ -143,33 +143,28 @@ async function rejectsWith(promise, bridgeCode) {
   });
 }
 
-test('getContext returns only attached attachments, ignores stale ids, and revision increments', async () => {
+test('attachment snapshots track the pool, revision increments and change notices', async () => {
   const { vscode } = createHarness();
   const changes = [];
   const ctx = createEditorContext({ vscode, onChange: (payload) => changes.push(payload) });
 
   assert.strictEqual(ctx.revision, 1);
-  assert.deepStrictEqual(await ctx.handlers['vscode/editor/getContext']({}, {}), { revision: 1, attachments: [] });
+  assert.deepStrictEqual(ctx.attachmentSnapshot(), []);
 
   const file = ctx.attachActiveFile();
   assert.strictEqual(ctx.revision, 2);
   assert.deepStrictEqual(changes, [{ revision: 2, attachmentIds: [file.id] }]);
 
-  const selected = await ctx.handlers['vscode/editor/getContext']({ attachmentIds: [file.id, 'ctx-stale'] }, {});
-  assert.strictEqual(selected.revision, 2);
-  assert.strictEqual(selected.attachments.length, 1);
-  assert.strictEqual(selected.attachments[0].id, file.id);
-  assert.strictEqual(selected.attachments[0].kind, 'active-file');
-  assert.notStrictEqual(selected.attachments[0], file);
-
-  const stale = await ctx.handlers['vscode/editor/getContext']({ attachmentIds: ['ctx-stale'] }, {});
-  assert.deepStrictEqual(stale, { revision: 2, attachments: [] });
+  const snapshot = ctx.attachmentSnapshot();
+  assert.strictEqual(snapshot.length, 1);
+  assert.strictEqual(snapshot[0].id, file.id);
+  assert.strictEqual(snapshot[0].kind, 'active-file');
+  assert.notStrictEqual(snapshot[0], file, 'snapshot entries are deep copies');
 
   ctx.clearAttachments();
   assert.strictEqual(ctx.revision, 3);
   assert.deepStrictEqual(changes[1], { revision: 3, attachmentIds: [] });
   assert.deepStrictEqual(ctx.attachmentSnapshot(), []);
-  assert.deepStrictEqual(await ctx.handlers['vscode/editor/getContext']({}, {}), { revision: 3, attachments: [] });
 });
 
 test('attachActiveFile reads full text and includes document metadata', () => {
@@ -325,126 +320,11 @@ test('open rejects outside-workspace, non-file, and malformed range params', asy
   await rejectsWith(open({ document: { uri: 'file:///ws/a.ts' }, range: fakeRange(2, 0, 1, 1) }, {}), 'VSCODE_INVALID_PARAMS');
 });
 
-test('openDiff executes vscode.diff and rejects invalid uris and titles', async () => {
-  const { vscode, calls } = createHarness();
-  const openDiff = createEditorContext({ vscode }).handlers['vscode/editor/openDiff'];
-
-  assert.deepStrictEqual(await openDiff({
-    left: { uri: 'file:///ws/a.ts' },
-    right: { uri: 'file:///ws/b.ts' },
-    title: 'Diff',
-    preserveFocus: true,
-  }, {}), { opened: true });
-
-  assert.strictEqual(calls.executeCommand.length, 1);
-  const args = calls.executeCommand[0];
-  assert.strictEqual(args[0], 'vscode.diff');
-  assert.strictEqual(uriText(args[1]), 'file:///ws/a.ts');
-  assert.strictEqual(uriText(args[2]), 'file:///ws/b.ts');
-  assert.strictEqual(args[3], 'Diff');
-  assert.deepStrictEqual(args[4], { preview: false, preserveFocus: true });
-
-  await rejectsWith(openDiff({
-    left: { uri: 'file:///ws/a.ts' },
-    right: { uri: 'file:///other/b.ts' },
-  }, {}), 'VSCODE_URI_OUTSIDE_WORKSPACE');
-  await rejectsWith(openDiff({
-    left: { uri: 'untitled:a' },
-    right: { uri: 'file:///ws/b.ts' },
-  }, {}), 'VSCODE_UNSUPPORTED_DOCUMENT');
-  await rejectsWith(openDiff({
-    left: { uri: 'file:///ws/a.ts' },
-    right: { uri: 'file:///ws/b.ts' },
-    title: 'x'.repeat(201),
-  }, {}), 'VSCODE_INVALID_PARAMS');
-  await rejectsWith(openDiff({
-    left: { uri: 'file:///ws/a.ts' },
-    right: { uri: 'file:///ws/b.ts' },
-    title: '',
-  }, {}), 'VSCODE_INVALID_PARAMS');
-  await rejectsWith(openDiff({
-    left: { uri: 'file:///ws/a.ts' },
-    right: { uri: 'file:///ws/b.ts' },
-    title: 5,
-  }, {}), 'VSCODE_INVALID_PARAMS');
-});
-
-test('getDiagnostics maps severities, truncates messages, filters codes, and caps totals', async () => {
-  const longMessage = 'x'.repeat(DEFAULT_MAX_DIAGNOSTIC_MESSAGE_CHARS + 100);
-  const { vscode } = createHarness({
-    diagnostics: [
-      ['file:///ws/a.ts', [
-        { range: fakeRange(0, 0, 0, 1), severity: 0, message: 'error msg', source: 'ts', code: '2304' },
-        { range: fakeRange(1, 0, 1, 1), severity: 1, message: 'warning msg', code: 42 },
-        { range: fakeRange(2, 0, 2, 1), severity: 2, message: 'info msg' },
-        { range: fakeRange(3, 0, 3, 1), severity: 3, message: 'hint msg', code: { nested: true } },
-        { range: fakeRange(4, 0, 4, 1), severity: 8, message: longMessage },
-      ]],
-    ],
-  });
-  const ctx = createEditorContext({ vscode });
-  const result = await ctx.handlers['vscode/workspace/getDiagnostics']({ uris: ['file:///ws/a.ts'] }, {});
-
-  assert.strictEqual(result.diagnostics.length, 5);
-  assert.deepStrictEqual(result.diagnostics.map((item) => item.severity), ['error', 'warning', 'information', 'hint', 'information']);
-  assert.deepStrictEqual(result.diagnostics[0].document, { uri: 'file:///ws/a.ts' });
-  assert.deepStrictEqual(result.diagnostics[0].range, fakeRange(0, 0, 0, 1));
-  assert.strictEqual(result.diagnostics[0].source, 'ts');
-  assert.strictEqual(result.diagnostics[0].code, '2304');
-  assert.strictEqual(result.diagnostics[1].code, 42);
-  assert.strictEqual('code' in result.diagnostics[2], false);
-  assert.strictEqual('code' in result.diagnostics[3], false);
-  assert.strictEqual(result.diagnostics[4].message, `${'x'.repeat(DEFAULT_MAX_DIAGNOSTIC_MESSAGE_CHARS)}…`);
-});
-
-test('getDiagnostics defaults to attached document uris and validates explicit uris', async () => {
-  const { vscode, calls, diagnosticsByUri } = createHarness();
-  const ctx = createEditorContext({ vscode });
-
-  ctx.attachActiveFile();
-  diagnosticsByUri.set('file:///ws/a.ts', [{ range: fakeRange(0, 0, 0, 1), severity: 0, message: 'attached error' }]);
-
-  const byDefault = await ctx.handlers['vscode/workspace/getDiagnostics']({}, {});
-  assert.strictEqual(byDefault.diagnostics.length, 1);
-  assert.strictEqual(calls.getDiagnostics.length, 1);
-  assert.strictEqual(uriText(calls.getDiagnostics[0]), 'file:///ws/a.ts');
-
-  const explicit = await ctx.handlers['vscode/workspace/getDiagnostics']({ uris: ['file:///ws/a.ts'] }, {});
-  assert.strictEqual(explicit.diagnostics.length, 1);
-
-  await rejectsWith(ctx.handlers['vscode/workspace/getDiagnostics']({ uris: ['file:///other/a.ts'] }, {}), 'VSCODE_URI_OUTSIDE_WORKSPACE');
-  await rejectsWith(ctx.handlers['vscode/workspace/getDiagnostics']({ uris: ['untitled:a'] }, {}), 'VSCODE_UNSUPPORTED_DOCUMENT');
-  await rejectsWith(ctx.handlers['vscode/workspace/getDiagnostics']({ uris: 'file:///ws/a.ts' }, {}), 'VSCODE_INVALID_PARAMS');
-});
-
-test('getDiagnostics caps total diagnostics across uris', async () => {
-  const { vscode } = createHarness({
-    diagnostics: [
-      ['file:///ws/a.ts', [
-        { range: fakeRange(0, 0, 0, 1), severity: 0, message: 'a1' },
-        { range: fakeRange(1, 0, 1, 1), severity: 0, message: 'a2' },
-      ]],
-      ['file:///ws/b.ts', [
-        { range: fakeRange(0, 0, 0, 1), severity: 0, message: 'b1' },
-        { range: fakeRange(1, 0, 1, 1), severity: 0, message: 'b2' },
-      ]],
-    ],
-  });
-  const ctx = createEditorContext({ vscode, limits: { maxDiagnosticItems: 3 } });
-  const result = await ctx.handlers['vscode/workspace/getDiagnostics']({ uris: ['file:///ws/a.ts', 'file:///ws/b.ts'] }, {});
-
-  assert.strictEqual(result.diagnostics.length, 3);
-  assert.deepStrictEqual(result.diagnostics.map((item) => item.message), ['a1', 'a2', 'b1']);
-});
-
 test('untrusted workspace rejects all workspace-reading operations', async () => {
   const { vscode } = createHarness({ trusted: false });
   const ctx = createEditorContext({ vscode });
 
-  await rejectsWith(ctx.handlers['vscode/editor/getContext']({}, {}), 'VSCODE_WORKSPACE_UNTRUSTED');
   await rejectsWith(ctx.handlers['vscode/editor/open']({ document: { uri: 'file:///ws/a.ts' } }, {}), 'VSCODE_WORKSPACE_UNTRUSTED');
-  await rejectsWith(ctx.handlers['vscode/editor/openDiff']({ left: { uri: 'file:///ws/a.ts' }, right: { uri: 'file:///ws/b.ts' } }, {}), 'VSCODE_WORKSPACE_UNTRUSTED');
-  await rejectsWith(ctx.handlers['vscode/workspace/getDiagnostics']({ uris: ['file:///ws/a.ts'] }, {}), 'VSCODE_WORKSPACE_UNTRUSTED');
   assert.throws(
     () => ctx.attachActiveFile(),
     (error) => error instanceof EditorContextError && error.bridgeCode === 'VSCODE_WORKSPACE_UNTRUSTED'
@@ -459,13 +339,13 @@ test('untrusted workspace rejects all workspace-reading operations', async () =>
   );
 });
 
-test('aborted signals cancel getContext and open with VSCODE_REQUEST_CANCELLED', async () => {
+test('aborted signals cancel open with VSCODE_REQUEST_CANCELLED', async () => {
   const { vscode, calls } = createHarness();
   const ctx = createEditorContext({ vscode });
 
   const preAborted = new AbortController();
   preAborted.abort(new EditorContextError('VSCODE_REQUEST_CANCELLED', 'cancelled before start'));
-  await rejectsWith(ctx.handlers['vscode/editor/getContext']({}, { signal: preAborted.signal }), 'VSCODE_REQUEST_CANCELLED');
+  await rejectsWith(ctx.handlers['vscode/editor/open']({ document: { uri: 'file:///ws/a.ts' } }, { signal: preAborted.signal }), 'VSCODE_REQUEST_CANCELLED');
 
   const midFlight = new AbortController();
   vscode.workspace.openTextDocument = (uri) => {
@@ -516,7 +396,7 @@ test('createEditorContext validates the vscode facade', () => {
 });
 
 test('explicit addFileToThread mode attaches trusted files outside the workspace and reopens them', async () => {
-  const { vscode, calls, diagnosticsByUri } = createHarness({ workspaceFolders: [] });
+  const { vscode, calls } = createHarness({ workspaceFolders: [] });
   const ctx = createEditorContext({ vscode });
 
   assert.throws(
@@ -540,15 +420,6 @@ test('explicit addFileToThread mode attaches trusted files outside the workspace
     'VSCODE_URI_OUTSIDE_WORKSPACE'
   );
 
-  // Default diagnostics cover the approved attachment; wire-supplied URIs stay
-  // workspace-only.
-  diagnosticsByUri.set('file:///ws/a.ts', [{ range: fakeRange(0, 0, 0, 1), severity: 0, message: 'external diagnostic' }]);
-  const byDefault = await ctx.handlers['vscode/workspace/getDiagnostics']({}, {});
-  assert.strictEqual(byDefault.diagnostics.length, 1);
-  await rejectsWith(
-    ctx.handlers['vscode/workspace/getDiagnostics']({ uris: ['file:///ws/a.ts'] }, {}),
-    'VSCODE_URI_OUTSIDE_WORKSPACE'
-  );
 });
 
 test('explicit addFileToThread mode still rejects untrusted and non-file documents', () => {

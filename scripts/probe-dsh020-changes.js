@@ -11,7 +11,6 @@ const { pathToFileURL, fileURLToPath } = require('node:url');
 const { randomBytes, randomUUID, createHash } = require('node:crypto');
 const { ServerManager } = require('../src/serverManager');
 const { VersionedBridgeServer } = require('../src/versionedBridgeServer');
-const { createV3Handlers } = require('../src/bridge/v3');
 const { createChangeTracker, normalizeToolEditPath } = require('../src/changeTracker');
 const { createChangeTree } = require('../src/changeTree');
 const { createEditEventProjector } = require('../src/editEventProjector');
@@ -148,7 +147,7 @@ async function main() {
   const [packageRoot, outputRoot] = positional;
   assert.ok(path.isAbsolute(packageRoot || '') && path.isAbsolute(outputRoot || ''));
   const runtimeManifest = JSON.parse(fs.readFileSync(path.join(packageRoot, 'package.json'), 'utf8'));
-  assert.equal(runtimeManifest.name, '@deepseek-ai/dsh'); assert.equal(runtimeManifest.version, target || '0.2.0-rc.1');
+  assert.equal(runtimeManifest.name, '@deepseek-ai/dsh'); assert.equal(runtimeManifest.version, target || '0.2.2-rc.1');
   await verifyNodeRuntime(process.execPath);
   fs.mkdirSync(outputRoot, { recursive: true });
   const runRoot = fs.mkdtempSync(path.join(outputRoot, 'changes-'));
@@ -159,7 +158,7 @@ async function main() {
   const profileName = deriveRuntimeProfileName('changes-probe', runtimeManifest.version);
   const evidence = { status: 'RUNNING', runtimeVersion: runtimeManifest.version, nodeVersion: process.version, cases: [],
     evidenceKind: 'Real DSH/CH1/SSE/projector/journal/files with test VS Code file API; not installed UI',
-    sourceHashes: Object.fromEntries(['src/changeTracker.js', 'src/changeTree.js', 'src/editEventProjector.js', 'src/versionedBridgeServer.js', 'src/bridge/v3.js']
+    sourceHashes: Object.fromEntries(['src/changeTracker.js', 'src/changeTree.js', 'src/editEventProjector.js', 'src/versionedBridgeServer.js']
       .map((file) => [file, sha256(path.join(extensionRoot, file))])) };
   const save = () => fs.writeFileSync(path.join(runRoot, 'evidence.json'), `${JSON.stringify(evidence, null, 2)}\n`);
   const pass = (id, details = {}) => { evidence.cases.push({ id, status: 'PASS', ...details }); save(); };
@@ -172,7 +171,9 @@ async function main() {
   const notifications = []; const observations = []; const recordCalls = [];
   try {
     bridge = await new VersionedBridgeServer({
-      handlers: createV3Handlers({ vscode, changeTracker: tracker, getFlag: (key) => key === 'features.changes-review' }),
+      // The subtraction removed the v3 request handlers; the changes flow is
+      // notification-only (vscode/dshEditObserved via the DSH-side bridgeNotify).
+      handlers: {},
       workspace: { windowId: randomUUID(), trusted: true, kind: 'local', folders: [{ uri: pathToFileURL(workspace).href, name: 'Changes probe' }] },
       onDshEditObserved(payload) {
         notifications.push(payload);

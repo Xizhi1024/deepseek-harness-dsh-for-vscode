@@ -3,37 +3,31 @@
 /**
  * Session navigation for the DSH sidebar.
  *
- * Thin client over the DSH Web API's session.list / session.create methods
- * plus pure mapping helpers for the QuickPick UI. The extension host does not
- * keep a second session tree: the DSH server stays the single source of truth
- * and the sidebar only remembers the one session id that should be passed to
+ * Thin client over the runtime facade's session/workspace APIs plus pure
+ * mapping helpers for the QuickPick UI. The extension host does not keep a
+ * second session tree: the DSH server stays the single source of truth and
+ * the sidebar only remembers the one session id that should be passed to
  * the iframe as the `dsh_session` query parameter.
  *
- * Wire compatibility (verified 2026-09-02 against upstream master 49a606bc5b
- * / 0.1.2-alpha.5): session.list / create / rename keep their envelopes,
- * payloads, and row keys across runtimes 0.1.0-rc.7 .. 0.1.2-alpha.x. The
- * upstream source anchors below cite `dsh-host-apiproxy` (runtimes <=
- * 0.1.1-rc.2); 0.1.2-alpha moved them to `@deepseek-ai/dsh-api-session-
- * controller` with the same shapes. The projections column stays optional on
- * every version - rows without it fall back to bare session ids.
+ * Subtraction (subtraction/ide-core): the legacy 0.1.2 REST client
+ * (/api/session.list|create|rename envelopes through loopbackFetch) is cut.
+ * Every exported call requires the injected target RuntimeApi; callers that
+ * reach the runtime before it is connected fail closed with
+ * DSH_SESSION_API_UNAVAILABLE instead of falling back to REST.
  */
 
 const path = require("node:path");
 const crypto = require("node:crypto");
-const { loopbackFetch } = require('./loopbackAuth');
-
-/** API path for the JSON-RPC session methods. @type {string} */
-const SESSION_LIST_PATH = "/api/session.list";
-/** API path for the JSON-RPC session methods. @type {string} */
-const SESSION_CREATE_PATH = "/api/session.create";
-/** API path for the session.rename method. @type {string} */
-const SESSION_RENAME_PATH = "/api/session.rename";
+const { loopbackFetch } = require("./loopbackAuth");
 
 /** Valid base URL hostnames for the loopback DSH Web API. */
 const ALLOWED_HOSTNAMES = new Set(["127.0.0.1", "localhost"]);
 
 /** Maximum length of a session id that may be embedded in an iframe URL. */
 const MAX_SESSION_ID_LENGTH = 200;
+
+/** Default per-call deadline for facade operations. */
+const RUNTIME_API_TIMEOUT_MS = 15_000;
 
 /**
  * Error raised by the session navigation client. `code` is one of the
@@ -83,48 +77,8 @@ function assertLoopbackBaseUrl(baseUrl) {
 }
 
 /**
- * Resolve an API path against a validated loopback base URL. Using the URL
- * API keeps the host/port untouched and replaces any path on the base.
- *
- * @param {URL} baseUrl - Validated base URL.
- * @param {string} apiPath - API path, e.g. "/api/session.list".
- * @returns {string} Absolute endpoint URL.
- */
-function endpointUrl(baseUrl, apiPath) {
-  return new URL(apiPath, baseUrl).toString();
-}
-
-/**
- * Resolve the fetch implementation from options.
- *
- * @param {object} options - Caller options.
- * @returns {Function} fetch implementation.
- * @throws {DshSessionError} DSH_SESSION_API_UNAVAILABLE when no function is available.
- */
-function resolveFetchImpl(options) {
-  const fetchImpl = options.fetchImpl ?? globalThis.fetch;
-  if (typeof fetchImpl !== "function") {
-    throw new DshSessionError(
-      "DSH_SESSION_API_UNAVAILABLE",
-      "DSH session API unavailable: fetch implementation is not a function"
-    );
-  }
-  return fetchImpl;
-}
-
-/**
- * True for fetch AbortError rejections, which must propagate unchanged so the
- * caller can distinguish cancellation from a real API failure.
- *
- * @param {*} err - Rejection value.
- * @returns {boolean} True when `err` is an AbortError.
- */
-function isAbortError(err) {
-  return Boolean(err) && (err.name === "AbortError" || err.code === "ABORT_ERR");
-}
-
-/**
- * Build the JSON-RPC request envelope shared by all session methods.
+ * Build the JSON-RPC request envelope shared by the REST session methods.
+ * Kept for dshChatClient's legacy stream transport (see createDshChatClient).
  *
  * @param {string} method - DSH method name.
  * @param {object} payload - Method payload.
@@ -168,7 +122,7 @@ async function readJsonBody(response) {
 }
 
 /**
- * Validate the server-response envelope shared by all session methods and
+ * Validate the server-response envelope shared by the REST session methods and
  * return its `result` object.
  *
  * @param {object} body - Parsed response body.
@@ -213,7 +167,26 @@ function assertServerResponse(body) {
 }
 
 /**
- * Perform the POST shared by all session methods.
+ * Resolve the fetch implementation from options.
+ *
+ * @param {object} options - Caller options.
+ * @returns {Function} fetch implementation.
+ * @throws {DshSessionError} DSH_SESSION_API_UNAVAILABLE when no function is available.
+ */
+function resolveFetchImpl(options) {
+  const fetchImpl = options.fetchImpl ?? globalThis.fetch;
+  if (typeof fetchImpl !== "function") {
+    throw new DshSessionError(
+      "DSH_SESSION_API_UNAVAILABLE",
+      "DSH session API unavailable: fetch implementation is not a function"
+    );
+  }
+  return fetchImpl;
+}
+
+/**
+ * Perform the loopback POST shared by the REST session methods (legacy
+ * transport used by dshChatClient's stream fallback).
  *
  * @param {string} baseUrl - Validated loopback base URL.
  * @param {string} apiPath - API path.
@@ -255,224 +228,155 @@ async function postJson(baseUrl, apiPath, envelope, fetchImpl, signal) {
 }
 
 /**
- * List DSH sessions through `POST <baseUrl>/api/session.list`.
+ * True for fetch AbortError rejections, which must propagate unchanged so the
+ * caller can distinguish cancellation from a real API failure.
  *
- * @param {string} baseUrl - Loopback base URL (`http://127.0.0.1:<port>` or
- *   `http://localhost:<port>`).
+ * @param {*} err - Rejection value.
+ * @returns {boolean} True when `err` is an AbortError.
+ */
+function isAbortError(err) {
+  return Boolean(err) && (err.name === "AbortError" || err.code === "ABORT_ERR");
+}
+
+/**
+ * Resolve the required target RuntimeApi and a per-call operation context.
+ *
+ * @param {object} options - Caller options (`runtimeApi` + optional `signal`).
+ * @returns {{api: object, op: object}} Facade API and operation.
+ * @throws {DshSessionError} DSH_SESSION_API_UNAVAILABLE when no runtime API
+ *   is connected (fail closed; there is no REST fallback any more).
+ */
+function runtimeApiCall(options) {
+  const api = options && options.runtimeApi;
+  if (!api || typeof api !== "object") {
+    throw new DshSessionError(
+      "DSH_SESSION_API_UNAVAILABLE",
+      "DSH session API unavailable: the target runtime API is not connected"
+    );
+  }
+  const op = {
+    requestId: crypto.randomUUID(),
+    signal: (options && options.signal) || new AbortController().signal,
+    timeoutMs: RUNTIME_API_TIMEOUT_MS,
+  };
+  return { api, op };
+}
+
+/**
+ * List DSH sessions through the runtime facade.
+ *
+ * @param {string} baseUrl - Loopback base URL (validated, kept for callers).
  * @param {object} [options]
- * @param {Function} [options.fetchImpl] - Fetch-compatible function; defaults
- *   to `globalThis.fetch`.
+ * @param {object} options.runtimeApi - Required target RuntimeApi.
+ * @param {string} [options.workspaceId] - Optional workspace scope.
  * @param {AbortSignal} [options.signal] - Optional abort signal.
  * @returns {Promise<Array<object>>} New array of session items sorted by
  *   `updatedAt` descending. The input is never mutated.
  * @throws {DshSessionError} With the DSH_SESSION_API_* error codes.
  */
 async function listSessions(baseUrl, options = {}) {
-  if (options.runtimeApi) {
-    const op = { requestId: require('node:crypto').randomUUID(), signal: options.signal || new AbortController().signal };
-    const [sessions, workspaces] = await Promise.all([options.runtimeApi.listSessions(options.workspaceId ?? null, op), options.runtimeApi.listWorkspaces(op)]);
-    return sessions.map((item) => ({ sessionId: item.id, workspaceId: item.workspaceId,
-      cwd: workspaces.find((workspace) => workspace.id === item.workspaceId)?.rootPath,
-      updatedAt: item.updatedAt === null ? null : Date.parse(item.updatedAt), projections: { values: { title: item.title } } }));
-  }
-  const fetchImpl = resolveFetchImpl(options);
-  const parsed = assertLoopbackBaseUrl(baseUrl);
-  const response = await postJson(
-    parsed,
-    SESSION_LIST_PATH,
-    clientRequest("session.list", {}),
-    fetchImpl,
-    options.signal
-  );
-  const body = await readJsonBody(response);
-  const result = assertServerResponse(body);
-  const value = result.value;
-  if (!value || typeof value !== "object" || Array.isArray(value) || !Array.isArray(value.items)) {
-    throw new DshSessionError(
-      "DSH_SESSION_API_INVALID_RESPONSE",
-      "DSH session API invalid response: result.value.items must be an array"
-    );
-  }
-  for (const item of value.items) {
-    if (
-      !item || typeof item !== "object" || Array.isArray(item)
-      || typeof item.sessionId !== "string" || item.sessionId.length === 0
-    ) {
-      throw new DshSessionError(
-        "DSH_SESSION_API_INVALID_RESPONSE",
-        "DSH session API invalid response: each session item must have a non-empty sessionId string"
-      );
-    }
-  }
-  return [...value.items].sort(
-    (a, b) => (Number(b.updatedAt) || 0) - (Number(a.updatedAt) || 0)
-  );
+  assertLoopbackBaseUrl(baseUrl);
+  const { api, op } = runtimeApiCall(options);
+  const [sessions, workspaces] = await Promise.all([
+    api.listSessions(options.workspaceId ?? null, op),
+    api.listWorkspaces(op),
+  ]);
+  return sessions.map((item) => ({
+    sessionId: item.id,
+    workspaceId: item.workspaceId,
+    cwd: workspaces.find((workspace) => workspace.id === item.workspaceId)?.rootPath,
+    updatedAt: item.updatedAt === null ? null : Date.parse(item.updatedAt),
+    projections: { values: { title: item.title } },
+  }));
 }
 
 /**
- * Create a DSH session through `POST <baseUrl>/api/session.create`.
+ * Create a DSH session through the runtime facade.
  *
- * @param {string} baseUrl - Loopback base URL (`http://127.0.0.1:<port>` or
- *   `http://localhost:<port>`).
+ * @param {string} baseUrl - Loopback base URL (validated, kept for callers).
  * @param {object} [options]
- * @param {string} [options.workspaceId] - DSH workspace id; when provided the
- *   payload uses `{ workspaceId }` and takes precedence over `cwd`.
- * @param {string} [options.cwd] - Workspace root for the new session; only
- *   included in the payload when it is a non-empty string and no workspaceId
- *   was supplied.
- * @param {Function} [options.fetchImpl] - Fetch-compatible function; defaults
- *   to `globalThis.fetch`.
+ * @param {object} options.runtimeApi - Required target RuntimeApi.
+ * @param {string} [options.workspaceId] - DSH workspace id; when provided it
+ *   takes precedence over `cwd`.
+ * @param {string} [options.cwd] - Workspace root resolved to a workspace id
+ *   through `ensureWorkspace` when no workspaceId was supplied.
  * @param {AbortSignal} [options.signal] - Optional abort signal.
  * @returns {Promise<string>} The created session id.
  * @throws {DshSessionError} With the DSH_SESSION_API_* error codes.
  */
 async function createSession(baseUrl, options = {}) {
-  if (options.runtimeApi) {
-    const op = { requestId: require('node:crypto').randomUUID(), signal: options.signal || new AbortController().signal };
-    const workspaceId = options.workspaceId || (options.cwd ? (await options.runtimeApi.ensureWorkspace(options.cwd, op)).id : null);
-    if (!workspaceId) throw new DshSessionError('DSH_SESSION_API_INVALID_REQUEST', 'Select a workspace before creating a session');
-    return (await options.runtimeApi.createSession(workspaceId, op)).id;
-  }
-  const fetchImpl = resolveFetchImpl(options);
-  const parsed = assertLoopbackBaseUrl(baseUrl);
-  const payload = {};
-  if (typeof options.workspaceId === "string" && options.workspaceId.length > 0) {
-    payload.workspaceId = options.workspaceId;
-  } else if (typeof options.cwd === "string" && options.cwd.length > 0) {
-    payload.cwd = options.cwd;
-  }
-  const response = await postJson(
-    parsed,
-    SESSION_CREATE_PATH,
-    clientRequest("session.create", payload),
-    fetchImpl,
-    options.signal
-  );
-  const body = await readJsonBody(response);
-  const result = assertServerResponse(body);
-  const value = result.value;
-  if (!value || typeof value !== "object" || Array.isArray(value)) {
-    throw new DshSessionError(
-      "DSH_SESSION_API_INVALID_RESPONSE",
-      "DSH session API invalid response: result.value must be an object"
-    );
-  }
-  if (typeof value.sessionId !== "string" || value.sessionId.length === 0) {
-    throw new DshSessionError(
-      "DSH_SESSION_API_INVALID_RESPONSE",
-      "DSH session API invalid response: result.value.sessionId must be a non-empty string"
-    );
-  }
-  return value.sessionId;
+  assertLoopbackBaseUrl(baseUrl);
+  const { api, op } = runtimeApiCall(options);
+  const workspaceId = options.workspaceId
+    || (options.cwd ? (await api.ensureWorkspace(options.cwd, op)).id : null);
+  if (!workspaceId) throw new DshSessionError("DSH_SESSION_API_INVALID_REQUEST", "Select a workspace before creating a session");
+  return (await api.createSession(workspaceId, op)).id;
 }
 
 /**
- * Rename a DSH session through POST <baseUrl>/api/session.rename (B2:
- * sessions created through the API otherwise keep bare-UUID titles).
+ * Rename a DSH session through the runtime facade (sessions created through
+ * the API otherwise keep bare-UUID titles).
  *
- * Wire schema pinned from real source:
- *   dsh-host-apiproxy/lib/types/api/sessions.schema.js L79-88 -
- *   sessionRenameRequestSchema { sessionId, title } (raw title) and
- *   sessionRenameValueSchema { title, seq }. The host normalizes the raw
- *   title (control characters stripped, whitespace collapsed, UTF-8 byte
- *   budget enforced); a title that normalizes to empty rejects with the
- *   "title-invalid" business error.
- *
- * @param {string} baseUrl - Loopback base URL (http://127.0.0.1:<port> or
- *   http://localhost:<port>).
+ * @param {string} baseUrl - Loopback base URL (validated, kept for callers).
  * @param {object} [options]
+ * @param {object} options.runtimeApi - Required target RuntimeApi.
  * @param {string} options.sessionId - Non-empty session id.
  * @param {string} options.title - Non-empty raw title.
- * @param {Function} [options.fetchImpl] - Fetch-compatible function;
- *   defaults to globalThis.fetch.
  * @param {AbortSignal} [options.signal] - Optional abort signal.
- * @returns {Promise<{title: string, seq: number}>} The accepted normalized
- *   title and its event seq.
+ * @returns {Promise<{title: string, seq: number}>} The accepted title and a
+ *   null event seq (the facade rename does not echo one).
  * @throws {TypeError} When sessionId/title is missing or empty.
  * @throws {DshSessionError} With the DSH_SESSION_API_* error codes.
  */
 async function renameSession(baseUrl, options = {}) {
-  if (options.runtimeApi) {
-    await options.runtimeApi.renameSession(options.sessionId, options.title, { requestId: require('node:crypto').randomUUID(), signal: options.signal || new AbortController().signal });
-    return { title: options.title, seq: null };
-  }
+  assertLoopbackBaseUrl(baseUrl);
+  const { api, op } = runtimeApiCall(options);
   if (typeof options.sessionId !== "string" || options.sessionId.length === 0) {
     throw new TypeError("sessionId must be a non-empty string");
   }
   if (typeof options.title !== "string" || options.title.length === 0) {
     throw new TypeError("title must be a non-empty string");
   }
-  const fetchImpl = resolveFetchImpl(options);
-  const parsed = assertLoopbackBaseUrl(baseUrl);
-  const response = await postJson(
-    parsed,
-    SESSION_RENAME_PATH,
-    clientRequest("session.rename", { sessionId: options.sessionId, title: options.title }),
-    fetchImpl,
-    options.signal
-  );
-  const body = await readJsonBody(response);
-  const result = assertServerResponse(body);
-  const value = result.value;
-  if (
-    !value || typeof value !== "object" || Array.isArray(value)
-    || typeof value.title !== "string" || value.title.length === 0
-    || typeof value.seq !== "number" || !Number.isInteger(value.seq) || value.seq < 0
-  ) {
-    throw new DshSessionError(
-      "DSH_SESSION_API_INVALID_RESPONSE",
-      "DSH session API invalid response: result.value must be { title: string, seq: number }"
-    );
-  }
-  return { title: value.title, seq: value.seq };
+  await api.renameSession(options.sessionId, options.title, op);
+  return { title: options.title, seq: null };
 }
 
 /**
  * Ensure a DSH root session exists for the given workspace root.
  *
  * This is the automatic workspace-binding entry point used by owned (managed)
- * DSH instances: when `cwd` is a non-empty string it lists sessions, reuses a
- * blank root session already bound to that cwd when one exists, and otherwise
- * creates a new session for the cwd. When `cwd` is empty or not a string the
- * function returns `null` and never calls the session API.
+ * DSH instances: when `cwd` is a non-empty string it ensures the workspace and
+ * returns null (the target-line binding keeps sessions through the
+ * coordinator/facade, not through a second REST create). When `cwd` is empty
+ * or not a string the function returns `null` and never calls the runtime.
  *
- * @param {string} baseUrl - Loopback base URL (`http://127.0.0.1:<port>` or
- *   `http://localhost:<port>`).
+ * @param {string} baseUrl - Loopback base URL (validated, kept for callers).
  * @param {string|null|undefined} cwd - Workspace root to bind.
  * @param {object} [options]
- * @param {Function} [options.fetchImpl] - Fetch-compatible function; defaults
- *   to `globalThis.fetch`.
+ * @param {object} options.runtimeApi - Required target RuntimeApi.
  * @param {AbortSignal} [options.signal] - Optional abort signal.
- * @returns {Promise<string|null>} Existing/created session id, or null when no
- *   workspace root was supplied.
+ * @returns {Promise<string|null>} Always null on the target line; kept for
+ *   call-shape compatibility.
  * @throws {DshSessionError} With the DSH_SESSION_API_* error codes.
  */
 async function ensureWorkspaceSession(baseUrl, cwd, options = {}) {
   if (typeof cwd !== "string" || cwd.length === 0) return null;
-  if (options.runtimeApi) {
-    await options.runtimeApi.ensureWorkspace(cwd, { requestId: require('node:crypto').randomUUID(), signal: options.signal || new AbortController().signal });
-    return null;
-  }
-  const fetchImpl = resolveFetchImpl(options);
-  const items = await listSessions(baseUrl, { fetchImpl, signal: options.signal });
-  const reused = reuseBlankSession(items, cwd);
-  if (reused) return reused;
-  return createSession(baseUrl, { cwd, fetchImpl, signal: options.signal });
+  assertLoopbackBaseUrl(baseUrl);
+  const { api, op } = runtimeApiCall(options);
+  await api.ensureWorkspace(cwd, op);
+  return null;
 }
 
 /**
- * Read a human-readable title from a session.list row's projection column.
+ * Read a human-readable title from a session row's projection column.
  *
  * Two wire shapes exist across DSH runtime versions: the current rc emits
  * the plain string `projections.values.title`, while older builds wrapped
  * it as `projections.values.sessionTitle.title`. Accept both (current
- * first). A row whose projection column failed to serve (runtime fail-soft
- * - it logs "projection column ... failed (serving the row without it)") or
- * a session that never got titled returns "" and the caller falls back to
- * the bare session id. B2 follow-up: reading only the legacy shape made
- * EVERY runtime-titled session render as a bare UUID.
+ * first). A row whose projection column failed to serve or a session that
+ * never got titled returns "" and the caller falls back to the bare id.
  *
- * @param {object} item - Raw `session.list` item.
+ * @param {object} item - Raw session item.
  * @returns {string} Title, or "" when not derivable.
  */
 function readableSessionTitle(item) {
@@ -493,7 +397,7 @@ function readableSessionTitle(item) {
  *
  * Only `sessionId` is required; every other field is passed through loosely.
  *
- * @param {Array<object>} items - Raw `session.list` items.
+ * @param {Array<object>} items - Raw session items.
  * @returns {Array<object>} Rows shaped as
  *   `{ sessionId, title, cwd, updatedAt, running, blank }`.
  */
@@ -537,7 +441,7 @@ function sameCwd(a, b) {
 /**
  * Find a blank root session for the given cwd and return its session id.
  *
- * @param {Array<object>} items - Raw `session.list` items.
+ * @param {Array<object>} items - Raw session items.
  * @param {string} cwd - Workspace root to match.
  * @returns {string|null} session id, or null when cwd is empty or no blank
  *   session matches the resolved cwd.
@@ -611,8 +515,7 @@ function buildQuickPickItems(rows, { locale = "en", now = Date.now() } = {}) {
 /**
  * Show a VS Code QuickPick for session selection and resolve with the chosen
  * root session row (or null on cancel/hide). The QuickPick is disposed after
- * either event. Pure-mapping tests should cover `buildQuickPickItems`; this
- * wrapper intentionally stays small.
+ * either event.
  *
  * @param {object} vscode - VS Code API facade.
  * @param {Array<object>} rows - Root session rows.

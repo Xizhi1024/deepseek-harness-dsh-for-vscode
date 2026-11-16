@@ -17,108 +17,78 @@ const {
 
 const BASE_URL = 'http://127.0.0.1:3080';
 
-function jsonResponse(status, body) {
+/** Minimal target RuntimeApi fake for the runtimeApi-only client. */
+function fakeRuntimeApi({ sessions = [], workspaces = [], created = {}, ensured = null, renamed = null } = {}) {
+  const calls = [];
   return {
-    status,
-    async text() {
-      return typeof body === 'string' ? body : JSON.stringify(body);
+    calls,
+    async listSessions(workspaceId, op) {
+      calls.push({ method: 'listSessions', workspaceId, requestId: op && op.requestId });
+      return sessions.filter((session) => !workspaceId || session.workspaceId === workspaceId);
+    },
+    async listWorkspaces(op) {
+      calls.push({ method: 'listWorkspaces', requestId: op && op.requestId });
+      return workspaces;
+    },
+    async createSession(workspaceId, op) {
+      calls.push({ method: 'createSession', workspaceId });
+      return created;
+    },
+    async ensureWorkspace(cwd, op) {
+      calls.push({ method: 'ensureWorkspace', cwd });
+      return ensured;
+    },
+    async renameSession(sessionId, title, op) {
+      calls.push({ method: 'renameSession', sessionId, title });
+      return renamed;
     },
   };
 }
 
-test('listSessions posts the JSON-RPC envelope, sorts by updatedAt desc and returns a new array', async () => {
-  let capturedUrl;
-  let capturedInit;
-  const input = [
-    { sessionId: 'older', updatedAt: 10 },
-    { sessionId: 'newer', updatedAt: 30 },
-    { sessionId: 'middle', updatedAt: 20, extra: 'passes-through' },
-  ];
-
-  const result = await listSessions(BASE_URL, {
-    fetchImpl: async (url, init) => {
-      capturedUrl = url;
-      capturedInit = init;
-      const request = JSON.parse(init.body);
-      return jsonResponse(200, {
-        type: 'server-response',
-        rpcId: request.rpcId,
-        result: { ok: true, value: { items: input } },
-      });
+test('listSessions maps facade sessions with workspace cwd, parsed updatedAt and title projections', async () => {
+  const api = fakeRuntimeApi({
+    sessions: [
+      { id: 's1', workspaceId: 'w1', title: 'Alpha', updatedAt: '2026-11-01T00:00:00.000Z' },
+      { id: 's2', workspaceId: 'w2', title: null, updatedAt: null },
+    ],
+    workspaces: [
+      { id: 'w1', rootPath: 'D:\\work' },
+      { id: 'w2', rootPath: '/other' },
+    ],
+  });
+  const items = await listSessions(BASE_URL, { runtimeApi: api });
+  assert.deepStrictEqual(items, [
+    {
+      sessionId: 's1',
+      workspaceId: 'w1',
+      cwd: 'D:\\work',
+      updatedAt: Date.parse('2026-11-01T00:00:00.000Z'),
+      projections: { values: { title: 'Alpha' } },
     },
+    {
+      sessionId: 's2',
+      workspaceId: 'w2',
+      cwd: '/other',
+      updatedAt: null,
+      projections: { values: { title: null } },
+    },
+  ]);
+  assert.deepStrictEqual(api.calls.map((c) => c.method), ['listSessions', 'listWorkspaces']);
+  assert.ok(typeof api.calls[0].requestId === 'string' && api.calls[0].requestId.length > 0, 'each facade call carries a requestId');
+});
+
+test('listSessions scopes to the requested workspace id when provided', async () => {
+  const api = fakeRuntimeApi({
+    sessions: [{ id: 's1', workspaceId: 'w1', title: 'T', updatedAt: null }],
+    workspaces: [{ id: 'w1', rootPath: '/w' }],
   });
-
-  assert.strictEqual(capturedUrl, BASE_URL + '/api/session.list');
-  assert.strictEqual(capturedInit.method, 'POST');
-  assert.strictEqual(capturedInit.headers['content-type'], 'application/json');
-  const request = JSON.parse(capturedInit.body);
-  assert.strictEqual(request.type, 'client-request');
-  assert.strictEqual(request.method, 'session.list');
-  assert.deepStrictEqual(request.payload, {});
-  assert.ok(typeof request.rpcId === 'string' && request.rpcId.length > 0, 'rpcId must be a non-empty string');
-
-  assert.deepStrictEqual(result.map((item) => item.sessionId), ['newer', 'middle', 'older']);
-  assert.notStrictEqual(result, input, 'listSessions must not mutate or return the input array');
-  assert.deepStrictEqual(input[0], { sessionId: 'older', updatedAt: 10 });
-});
-
-test('listSessions accepts localhost loopback base URLs', async () => {
-  const result = await listSessions('http://localhost:3080', {
-    fetchImpl: async () => jsonResponse(200, {
-      result: { ok: true, value: { items: [{ sessionId: 'local', updatedAt: 1 }] } },
-    }),
-  });
-  assert.strictEqual(result[0].sessionId, 'local');
-});
-
-test('listSessions wraps non-200 responses as DSH_SESSION_API_UNAVAILABLE', async () => {
-  await assert.rejects(
-    listSessions(BASE_URL, {
-      fetchImpl: async () => jsonResponse(503, 'unavailable'),
-    }),
-    (err) => err instanceof DshSessionError && err.code === 'DSH_SESSION_API_UNAVAILABLE'
-  );
-});
-
-test('listSessions wraps malformed JSON as DSH_SESSION_API_INVALID_RESPONSE', async () => {
-  await assert.rejects(
-    listSessions(BASE_URL, {
-      fetchImpl: async () => jsonResponse(200, '{this is not json'),
-    }),
-    (err) => err instanceof DshSessionError && err.code === 'DSH_SESSION_API_INVALID_RESPONSE'
-  );
-});
-
-test('listSessions validates the response result shape', async () => {
-  await assert.rejects(
-    listSessions(BASE_URL, {
-      fetchImpl: async () => jsonResponse(200, { result: { ok: true, value: {} } }),
-    }),
-    (err) => err instanceof DshSessionError && err.code === 'DSH_SESSION_API_INVALID_RESPONSE'
-  );
-  await assert.rejects(
-    listSessions(BASE_URL, {
-      fetchImpl: async () => jsonResponse(200, { result: { ok: true, value: { items: [{ sessionId: '' }] } } }),
-    }),
-    (err) => err instanceof DshSessionError && err.code === 'DSH_SESSION_API_INVALID_RESPONSE'
-  );
-});
-
-test('listSessions wraps business failures and carries error.code', async () => {
-  await assert.rejects(
-    listSessions(BASE_URL, {
-      fetchImpl: async () => jsonResponse(200, {
-        result: { ok: false, error: { code: 'NO_SESSION', message: 'boom' } },
-      }),
-    }),
-    (err) => err instanceof DshSessionError
-      && err.code === 'DSH_SESSION_API_BUSINESS_ERROR'
-      && err.businessCode === 'NO_SESSION'
-      && /NO_SESSION/.test(err.message)
-  );
+  const items = await listSessions(BASE_URL, { runtimeApi: api, workspaceId: 'w1' });
+  assert.strictEqual(items.length, 1);
+  assert.strictEqual(api.calls[0].workspaceId, 'w1');
 });
 
 test('listSessions rejects non-loopback base URLs', async () => {
+  const api = fakeRuntimeApi();
   for (const bad of [
     'http://example.com:3080',
     'https://127.0.0.1:3080',
@@ -127,179 +97,75 @@ test('listSessions rejects non-loopback base URLs', async () => {
     '',
   ]) {
     await assert.rejects(
-      listSessions(bad, { fetchImpl: async () => jsonResponse(200, {}) }),
+      listSessions(bad, { runtimeApi: api }),
       (err) => err instanceof DshSessionError && err.code === 'DSH_SESSION_API_UNAVAILABLE'
     );
   }
+  assert.strictEqual(api.calls.length, 0, 'no facade call happens for an invalid base URL');
 });
 
-test('listSessions requires a fetch implementation', async () => {
-  await assert.rejects(
-    listSessions(BASE_URL, { fetchImpl: 42 }),
-    (err) => err instanceof DshSessionError && err.code === 'DSH_SESSION_API_UNAVAILABLE'
-  );
-});
-
-test('listSessions wraps network failures as DSH_SESSION_API_UNAVAILABLE', async () => {
-  await assert.rejects(
-    listSessions(BASE_URL, {
-      fetchImpl: async () => { throw new Error('ECONNREFUSED'); },
-    }),
-    (err) => err instanceof DshSessionError && err.code === 'DSH_SESSION_API_UNAVAILABLE'
-  );
-});
-
-test('listSessions rethrows AbortError unchanged', async () => {
-  const abort = new Error('aborted');
-  abort.name = 'AbortError';
-  await assert.rejects(
-    listSessions(BASE_URL, {
-      fetchImpl: async () => { throw abort; },
-    }),
-    (err) => err === abort
-  );
-});
-
-test('createSession posts session.create, returns sessionId and includes cwd when non-empty', async () => {
-  let capturedUrl;
-  let capturedBody;
-  const sessionId = await createSession(BASE_URL, {
-    cwd: 'D:\\workspace',
-    fetchImpl: async (url, init) => {
-      capturedUrl = url;
-      capturedBody = JSON.parse(init.body);
-      return jsonResponse(200, { result: { ok: true, value: { sessionId: 's1' } } });
-    },
-  });
-
-  assert.strictEqual(sessionId, 's1');
-  assert.strictEqual(capturedUrl, BASE_URL + '/api/session.create');
-  assert.strictEqual(capturedBody.method, 'session.create');
-  assert.deepStrictEqual(capturedBody.payload, { cwd: 'D:\\workspace' });
-});
-
-test('createSession posts workspaceId when provided and never mixes in cwd', async () => {
-  let capturedBody;
-  const sessionId = await createSession(BASE_URL, {
-    workspaceId: 'w-1',
-    cwd: 'D:\\ignored',
-    fetchImpl: async (url, init) => {
-      capturedBody = JSON.parse(init.body);
-      return jsonResponse(200, { result: { ok: true, value: { sessionId: 's-ws' } } });
-    },
-  });
-
-  assert.strictEqual(sessionId, 's-ws');
-  assert.strictEqual(capturedBody.method, 'session.create');
-  assert.deepStrictEqual(capturedBody.payload, { workspaceId: 'w-1' });
-});
-
-test('createSession omits cwd from the payload when it is empty or not a string', async () => {
-  for (const cwd of [undefined, '', null, 42]) {
-    let capturedBody;
-    const sessionId = await createSession(BASE_URL, {
-      cwd,
-      fetchImpl: async (url, init) => {
-        capturedBody = JSON.parse(init.body);
-        return jsonResponse(200, { result: { ok: true, value: { sessionId: 's2' } } });
-      },
-    });
-    assert.strictEqual(sessionId, 's2');
-    assert.deepStrictEqual(capturedBody.payload, {});
-  }
-});
-
-test('createSession validates result.value.sessionId', async () => {
-  await assert.rejects(
-    createSession(BASE_URL, {
-      fetchImpl: async () => jsonResponse(200, { result: { ok: true, value: {} } }),
-    }),
-    (err) => err instanceof DshSessionError && err.code === 'DSH_SESSION_API_INVALID_RESPONSE'
-  );
-});
-
-test('createSession wraps business failures with the same error mapping', async () => {
-  await assert.rejects(
-    createSession(BASE_URL, {
-      fetchImpl: async () => jsonResponse(200, {
-        result: { ok: false, error: { code: 'CREATE_DENIED', message: 'no' } },
-      }),
-    }),
-    (err) => err instanceof DshSessionError
-      && err.code === 'DSH_SESSION_API_BUSINESS_ERROR'
-      && err.businessCode === 'CREATE_DENIED'
-  );
-});
-
-test('ensureWorkspaceSession reuses a blank root session for the same cwd', async () => {
-  const calls = [];
-  const sessionId = await ensureWorkspaceSession(BASE_URL, 'D:\\workspace', {
-    fetchImpl: async (url, init) => {
-      calls.push({ url, method: JSON.parse(init.body).method });
-      return jsonResponse(200, {
-        result: {
-          ok: true,
-          value: {
-            items: [
-              { sessionId: 'blank-1', cwd: 'D:\\workspace', blank: true, updatedAt: 1 },
-              { sessionId: 'other', cwd: 'D:\\other', blank: true, updatedAt: 2 },
-            ],
-          },
-        },
-      });
-    },
-  });
-
-  assert.strictEqual(sessionId, 'blank-1');
-  assert.deepStrictEqual(calls, [
-    { url: BASE_URL + '/api/session.list', method: 'session.list' },
-  ]);
-});
-
-test('ensureWorkspaceSession creates a session when no blank root session matches', async () => {
-  const calls = [];
-  const sessionId = await ensureWorkspaceSession(BASE_URL, '/home/me/project', {
-    fetchImpl: async (url, init) => {
-      const request = JSON.parse(init.body);
-      calls.push(request.method);
-      if (request.method === 'session.list') {
-        return jsonResponse(200, {
-          result: {
-            ok: true,
-            value: { items: [{ sessionId: 'other', cwd: '/tmp', blank: true, updatedAt: 1 }] },
-          },
-        });
-      }
-      return jsonResponse(200, { result: { ok: true, value: { sessionId: 'created-1' } } });
-    },
-  });
-
-  assert.strictEqual(sessionId, 'created-1');
-  assert.deepStrictEqual(calls, ['session.list', 'session.create']);
-});
-
-test('ensureWorkspaceSession returns null for empty or non-string cwd', async () => {
-  let called = false;
-  for (const cwd of ['', null, undefined, 42, false]) {
-    assert.strictEqual(
-      await ensureWorkspaceSession(BASE_URL, cwd, {
-        fetchImpl: async () => { called = true; },
-      }),
-      null
+test('listSessions fails closed without the target runtime API (no REST fallback)', async () => {
+  for (const runtimeApi of [undefined, null, 42]) {
+    await assert.rejects(
+      listSessions(BASE_URL, { runtimeApi }),
+      (err) => err instanceof DshSessionError
+        && err.code === 'DSH_SESSION_API_UNAVAILABLE'
+        && /target runtime API is not connected/.test(err.message)
     );
   }
-  assert.strictEqual(called, false);
 });
 
-test('ensureWorkspaceSession propagates AbortError unchanged', async () => {
-  const abort = new Error('aborted');
-  abort.name = 'AbortError';
+test('listSessions accepts localhost loopback base URLs', async () => {
+  const api = fakeRuntimeApi({
+    sessions: [{ id: 'local', workspaceId: 'w', title: '', updatedAt: null }],
+    workspaces: [],
+  });
+  const items = await listSessions('http://localhost:3080', { runtimeApi: api });
+  assert.strictEqual(items[0].sessionId, 'local');
+});
+
+test('createSession uses the provided workspaceId directly', async () => {
+  const api = fakeRuntimeApi({ created: { id: 's-ws' } });
+  const sessionId = await createSession(BASE_URL, { runtimeApi: api, workspaceId: 'w-1', cwd: 'D:\\ignored' });
+  assert.strictEqual(sessionId, 's-ws');
+  assert.deepStrictEqual(api.calls, [{ method: 'createSession', workspaceId: 'w-1' }]);
+});
+
+test('createSession resolves cwd through ensureWorkspace before creating', async () => {
+  const api = fakeRuntimeApi({ ensured: { id: 'w-from-cwd' }, created: { id: 's1' } });
+  const sessionId = await createSession(BASE_URL, { runtimeApi: api, cwd: 'D:\\workspace' });
+  assert.strictEqual(sessionId, 's1');
+  assert.deepStrictEqual(api.calls.map((c) => c.method), ['ensureWorkspace', 'createSession']);
+  assert.strictEqual(api.calls[1].workspaceId, 'w-from-cwd');
+});
+
+test('createSession rejects a missing workspace fail-closed', async () => {
+  const api = fakeRuntimeApi();
   await assert.rejects(
-    ensureWorkspaceSession(BASE_URL, '/ws', {
-      fetchImpl: async () => { throw abort; },
-    }),
-    (err) => err === abort
+    createSession(BASE_URL, { runtimeApi: api }),
+    (err) => err instanceof DshSessionError && err.code === 'DSH_SESSION_API_INVALID_REQUEST'
   );
+});
+
+test('createSession fails closed without the target runtime API', async () => {
+  await assert.rejects(
+    createSession(BASE_URL, {}),
+    (err) => err instanceof DshSessionError && err.code === 'DSH_SESSION_API_UNAVAILABLE'
+  );
+});
+
+test('ensureWorkspaceSession ensures the workspace and returns null on the target line', async () => {
+  const api = fakeRuntimeApi({ ensured: { id: 'w1' } });
+  assert.strictEqual(await ensureWorkspaceSession(BASE_URL, 'D:\\workspace', { runtimeApi: api }), null);
+  assert.deepStrictEqual(api.calls.map((c) => c.method), ['ensureWorkspace']);
+});
+
+test('ensureWorkspaceSession returns null for empty or non-string cwd without calling the runtime', async () => {
+  const api = fakeRuntimeApi();
+  for (const cwd of ['', null, undefined, 42, false]) {
+    assert.strictEqual(await ensureWorkspaceSession(BASE_URL, cwd, { runtimeApi: api }), null);
+  }
+  assert.strictEqual(api.calls.length, 0);
 });
 
 test('rootSessionItems filters subagent/child rows and maps title fallback', () => {
@@ -410,75 +276,27 @@ test('sessionIdFromValue accepts non-empty strings ≤ 200 without NUL', () => {
 // renameSession (B2 readable titles)
 // ---------------------------------------------------------------------------
 
-test('renameSession posts the session.rename envelope and returns the normalized title', async () => {
-  let capturedUrl;
-  let capturedInit;
+test('renameSession calls the facade rename and echoes the accepted title with a null seq', async () => {
+  const api = fakeRuntimeApi();
   const result = await renameSession(BASE_URL, {
     sessionId: 'session-1',
     title: 'Fix the login bug',
-    fetchImpl: async (url, init) => {
-      capturedUrl = url;
-      capturedInit = init;
-      const request = JSON.parse(init.body);
-      return jsonResponse(200, {
-        type: 'server-response',
-        rpcId: request.rpcId,
-        result: { ok: true, value: { title: 'Fix the login bug', seq: 3 } },
-      });
-    },
+    runtimeApi: api,
   });
-
-  assert.strictEqual(capturedUrl, BASE_URL + '/api/session.rename');
-  const request = JSON.parse(capturedInit.body);
-  assert.strictEqual(request.method, 'session.rename');
-  assert.deepStrictEqual(request.payload, { sessionId: 'session-1', title: 'Fix the login bug' });
-  assert.deepStrictEqual(result, { title: 'Fix the login bug', seq: 3 });
+  assert.deepStrictEqual(api.calls, [{ method: 'renameSession', sessionId: 'session-1', title: 'Fix the login bug' }]);
+  assert.deepStrictEqual(result, { title: 'Fix the login bug', seq: null });
 });
 
-test('renameSession rejects missing sessionId/title before any fetch', async () => {
-  let fetched = false;
-  const fetchImpl = async () => {
-    fetched = true;
-    return jsonResponse(200, { result: { ok: true, value: { title: 'x', seq: 0 } } });
-  };
-  await assert.rejects(renameSession(BASE_URL, { title: 'x', fetchImpl }), TypeError);
-  await assert.rejects(renameSession(BASE_URL, { sessionId: 's', fetchImpl }), TypeError);
-  assert.strictEqual(fetched, false);
+test('renameSession rejects missing sessionId/title before any facade call', async () => {
+  const api = fakeRuntimeApi();
+  await assert.rejects(renameSession(BASE_URL, { title: 'x', runtimeApi: api }), TypeError);
+  await assert.rejects(renameSession(BASE_URL, { sessionId: 's', runtimeApi: api }), TypeError);
+  assert.strictEqual(api.calls.length, 0);
 });
 
-test('renameSession wraps an invalid value shape as DSH_SESSION_API_INVALID_RESPONSE', async () => {
+test('renameSession fails closed without the target runtime API', async () => {
   await assert.rejects(
-    renameSession(BASE_URL, {
-      sessionId: 's',
-      title: 't',
-      fetchImpl: async () => jsonResponse(200, { result: { ok: true, value: { title: 'x' } } }),
-    }),
-    (err) => err instanceof DshSessionError && err.code === 'DSH_SESSION_API_INVALID_RESPONSE'
-  );
-});
-
-test('renameSession surfaces business errors (title-invalid)', async () => {
-  await assert.rejects(
-    renameSession(BASE_URL, {
-      sessionId: 's',
-      title: 't',
-      fetchImpl: async () => jsonResponse(200, { result: { ok: false, error: { code: 'title-invalid' } } }),
-    }),
-    (err) => err instanceof DshSessionError && err.code === 'DSH_SESSION_API_BUSINESS_ERROR' && err.businessCode === 'title-invalid'
-  );
-});
-
-test('renameSession propagates AbortError unchanged', async () => {
-  const abortError = new Error('aborted');
-  abortError.name = 'AbortError';
-  await assert.rejects(
-    renameSession(BASE_URL, {
-      sessionId: 's',
-      title: 't',
-      fetchImpl: async () => {
-        throw abortError;
-      },
-    }),
-    (err) => err === abortError
+    renameSession(BASE_URL, { sessionId: 's', title: 't' }),
+    (err) => err instanceof DshSessionError && err.code === 'DSH_SESSION_API_UNAVAILABLE'
   );
 });

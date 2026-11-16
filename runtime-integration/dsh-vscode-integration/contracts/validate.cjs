@@ -24,9 +24,7 @@ const own = (value, key) => Object.prototype.hasOwnProperty.call(value, key);
 // to its enum; this map enforces the pairing the enums alone cannot express.
 // Must cover every adapterId in both schema enums and never contain a range.
 const ADAPTER_BY_RUNTIME = Object.freeze({
-  '0.2.0-rc.1': 'dsh-0.2.0-rc.1',
-  '0.2.0-rc.2': 'dsh-0.2.0-rc.2',
-  '0.1.2-rc.1': 'legacy-0.1.2-rc.1',
+  '0.2.2-rc.1': 'dsh-0.2.2-rc.1',
 });
 
 function matches(value, rule, document = runtime, budget = { nodes: 0 }, depth = 0) {

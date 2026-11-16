@@ -7,7 +7,7 @@ const { supportsTargetNode, verifyNodeRuntime } = require('../../src/runtime/com
 const { createRuntimeSupervisor } = require('../../src/runtime/supervisor');
 
 const identity = (profile = 'vscode') => createRuntimeIdentity({
-  runtimeVersion: '0.2.0-rc.1', integrationVersion: '0.10.0', adapterId: 'dsh-0.2.0-rc.1',
+  runtimeVersion: '0.2.2-rc.1', integrationVersion: '0.12.0', adapterId: 'dsh-0.2.2-rc.1',
   executablePath: process.execPath, packageRoot: path.resolve('runtime'), entrypoint: path.resolve('runtime/lib/bin.js'),
   home: path.resolve('test-home'), profile, source: 'local', secret: 'must not leak',
 });
@@ -38,7 +38,7 @@ function harness(overrides = {}) {
     createClient: (args) => {
       calls.client = args;
       return { capabilities: async () => ({ protocolVersion: 1, runtimeInstanceId: args.expectedInstanceId,
-        runtimeVersion: '0.2.0-rc.1', integrationVersion: '0.10.0', adapterId: 'dsh-0.2.0-rc.1', reconnectMode: 'snapshot-reconcile',
+        runtimeVersion: '0.2.2-rc.1', integrationVersion: '0.12.0', adapterId: 'dsh-0.2.2-rc.1', reconnectMode: 'snapshot-reconcile',
         features: Object.fromEntries(['workspaces', 'sessions', 'prompt', 'follow', 'cancelSession'].map((name) => [name, { state: 'available' }])) }) };
     },
     ...overrides,
@@ -73,9 +73,9 @@ test('resolved identity verifies the real package root and rejects manifest vers
     if (file !== path.join(expected.packageRoot, 'package.json')) throw new Error('missing');
     return JSON.stringify({ name: '@deepseek-ai/dsh', version: expected.runtimeVersion });
   };
-  assert.deepEqual(await createRuntimeIdentityFromResolved(resolved, { integrationVersion: '0.10.0', readFile }), expected);
-  await assert.rejects(createRuntimeIdentityFromResolved({ ...resolved, dshVersion: '0.1.2-rc.1' }, { integrationVersion: '0.10.0', readFile }), { code: 'CONFLICT' });
-  await assert.rejects(createRuntimeIdentityFromResolved({ ...resolved, entrypointArgs: [] }, { integrationVersion: '0.10.0', readFile }), { code: 'UNSUPPORTED_RUNTIME' });
+  assert.deepEqual(await createRuntimeIdentityFromResolved(resolved, { integrationVersion: '0.12.0', readFile }), expected);
+  await assert.rejects(createRuntimeIdentityFromResolved({ ...resolved, dshVersion: '0.1.2-rc.1' }, { integrationVersion: '0.12.0', readFile }), { code: 'CONFLICT' });
+  await assert.rejects(createRuntimeIdentityFromResolved({ ...resolved, entrypointArgs: [] }, { integrationVersion: '0.12.0', readFile }), { code: 'UNSUPPORTED_RUNTIME' });
 });
 
 test('concurrent ensures share startup; cancellation belongs to one caller only', async () => {
@@ -91,7 +91,7 @@ test('concurrent ensures share startup; cancellation belongs to one caller only'
   assert.equal(h.calls.start, 1);
   assert.equal(lease, await h.supervisor.ensure(identity(), op()));
   assert.equal(JSON.stringify(lease).includes('private'), false);
-  assert.equal(h.calls.env.DSH_VSCODE_RUNTIME_VERSION, '0.2.0-rc.1');
+  assert.equal(h.calls.env.DSH_VSCODE_RUNTIME_VERSION, '0.2.2-rc.1');
   await h.supervisor.dispose();
   assert.equal(h.calls.stop, 1);
 });

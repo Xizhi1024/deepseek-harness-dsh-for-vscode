@@ -282,21 +282,6 @@ function createEditorContext(options = {}) {
   }
 
   /**
-   * @returns {string[]} Unique document URI strings from current attachments.
-   */
-  function uniqueAttachmentDocumentUris() {
-    const seen = new Set();
-    const uris = [];
-    for (const attachment of attachments.values()) {
-      const uri = attachment.document && attachment.document.uri;
-      if (typeof uri !== 'string' || seen.has(uri)) continue;
-      seen.add(uri);
-      uris.push(uri);
-    }
-    return uris;
-  }
-
-  /**
    * @param {string} content - Attachment content.
    * @returns {void}
    */
@@ -558,32 +543,6 @@ function createEditorContext(options = {}) {
 
   /**
    * @param {object} [params] - Request params.
-   * @param {string[]} [params.attachmentIds] - Optional ids to filter by.
-   * @param {{ signal?: AbortSignal }} [context] - Request context.
-   * @returns {Promise<{ revision: number, attachments: object[] }>} Context result.
-   */
-  async function getContextHandler(params, { signal } = {}) {
-    throwIfAborted(signal);
-    assertTrusted();
-    const body = isRecord(params) ? params : {};
-    let requestedIds;
-    if (body.attachmentIds === undefined) {
-      requestedIds = [...attachments.keys()];
-    } else {
-      if (!Array.isArray(body.attachmentIds)) throw invalidParams('attachmentIds must be an array');
-      requestedIds = body.attachmentIds;
-    }
-    const selected = [];
-    for (const id of requestedIds) {
-      const attachment = attachments.get(id);
-      if (attachment) selected.push(deepClone(attachment));
-    }
-    throwIfAborted(signal);
-    return { revision, attachments: selected };
-  }
-
-  /**
-   * @param {object} [params] - Request params.
    * @param {{ signal?: AbortSignal, allowApprovedExternal?: boolean }} [context] -
    *   Request context. `allowApprovedExternal` is only ever set by
    *   `openAttachment` for an attachment the user explicitly approved; wire
@@ -641,82 +600,12 @@ function createEditorContext(options = {}) {
     };
   }
 
-  /**
-   * @param {object} [params] - Request params.
-   * @param {{ signal?: AbortSignal }} [context] - Request context.
-   * @returns {Promise<{ opened: boolean }>} OpenDiff result.
-   */
-  async function openDiffHandler(params, { signal } = {}) {
-    throwIfAborted(signal);
-    const body = isRecord(params) ? params : {};
-    if (!isRecord(body.left) || typeof body.left.uri !== 'string' || !isRecord(body.right) || typeof body.right.uri !== 'string') {
-      throw invalidParams('openDiff requires left.uri and right.uri as strings');
-    }
-    if (body.title !== undefined) {
-      if (typeof body.title !== 'string' || body.title.length === 0 || body.title.length > 200) {
-        throw invalidParams('openDiff title must be a non-empty string of at most 200 characters');
-      }
-    }
-    if (body.preserveFocus !== undefined && typeof body.preserveFocus !== 'boolean') {
-      throw invalidParams('openDiff preserveFocus must be a boolean');
-    }
-    const leftUri = parseWireUri(body.left.uri);
-    const rightUri = parseWireUri(body.right.uri);
-    assertUriInWorkspace(leftUri);
-    assertUriInWorkspace(rightUri);
-    throwIfAborted(signal);
-    await vscode.commands.executeCommand('vscode.diff', leftUri, rightUri, body.title === undefined ? undefined : body.title, {
-      preview: false,
-      preserveFocus: body.preserveFocus === true,
-    });
-    throwIfAborted(signal);
-    return { opened: true };
-  }
-
-  /**
-   * @param {object} [params] - Request params.
-   * @param {string[]} [params.uris] - Optional explicit URI list.
-   * @param {{ signal?: AbortSignal }} [context] - Request context.
-   * @returns {Promise<{ diagnostics: object[] }>} Diagnostics result.
-   */
-  async function getDiagnosticsHandler(params, { signal } = {}) {
-    throwIfAborted(signal);
-    const body = isRecord(params) ? params : {};
-    const wireSupplied = body.uris !== undefined;
-    let uriStrings;
-    if (!wireSupplied) {
-      // Default scope = URIs the user explicitly approved as attachments
-      // (workspace files or explicit outside-workspace files via
-      // dsh.addFileToThread). Wire-supplied URI lists stay workspace-only.
-      uriStrings = uniqueAttachmentDocumentUris();
-    } else {
-      if (!Array.isArray(body.uris)) throw invalidParams('uris must be an array');
-      for (const value of body.uris) {
-        if (typeof value !== 'string') throw invalidParams('uris must contain only strings');
-      }
-      uriStrings = body.uris;
-    }
-    const all = [];
-    for (const uriString of uriStrings) {
-      throwIfAborted(signal);
-      const uri = parseWireUri(uriString);
-      if (wireSupplied) assertUriInWorkspace(uri);
-      else assertTrusted();
-      throwIfAborted(signal);
-      const raw = await vscode.languages.getDiagnostics(uri);
-      throwIfAborted(signal);
-      const items = Array.isArray(raw) ? raw : [];
-      for (const item of items) all.push(projectDiagnosticItem(item, uriString));
-    }
-    throwIfAborted(signal);
-    return { diagnostics: all.slice(0, maxDiagnosticItems) };
-  }
-
+  // Subtraction note: the DSH-facing bridge surface keeps only the
+  // document-open method the editor-link feature needs (linkRoutes'
+  // one-shot vscode/editor/open client). getContext/openDiff/getDiagnostics
+  // served the removed agent tool registration and have no remaining caller.
   const handlers = Object.freeze({
-    'vscode/editor/getContext': getContextHandler,
     'vscode/editor/open': openHandler,
-    'vscode/editor/openDiff': openDiffHandler,
-    'vscode/workspace/getDiagnostics': getDiagnosticsHandler,
   });
 
   const api = {

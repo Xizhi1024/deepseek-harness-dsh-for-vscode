@@ -58,8 +58,8 @@ function frameOfByteLength(length) {
   const frame = {
     jsonrpc: '2.0',
     id: 'frame-qa',
-    method: 'vscode/editor/getContext',
-    params: { attachmentIds: [], padding: '' },
+    method: 'vscode/editor/open',
+    params: { document: { uri: 'file:///ws/a.ts' }, padding: '' },
   };
   const empty = JSON.stringify(frame);
   const paddingLength = length - Buffer.byteLength(empty, 'utf8');
@@ -133,7 +133,7 @@ test('CH1 v2 QA rejects non-integer and string protocolVersion values', async (t
 test('CH1 v2 QA enforces the 1MiB frame boundary identically for v1 and v2 requests', async (t) => {
   const server = await new VersionedBridgeServer({
     handlers: {
-      'vscode/editor/getContext': async () => ({ ok: true }),
+      'vscode/editor/open': async () => ({ ok: true }),
     },
   }).start();
   t.after(() => server.close());
@@ -166,67 +166,3 @@ test('CH1 v2 QA enforces the 1MiB frame boundary identically for v1 and v2 reque
   const oversizedV2 = await v2.next();
   assert.strictEqual(oversizedV2.error.data.code, 'VSCODE_FRAME_TOO_LARGE');
 });
-
-test('CH1 v2 QA routes only v2 clients to all three metadata notifications in a mixed stream', async (t) => {
-  const server = await new VersionedBridgeServer().start();
-  t.after(() => server.close());
-
-  const v1 = client(server.port);
-  t.after(() => v1.close());
-  v1.send(initializeFrame(server, 1, 1));
-  await v1.next();
-
-  const v2 = client(server.port);
-  t.after(() => v2.close());
-  v2.send(initializeFrame(server, 2, 2));
-  await v2.next();
-
-  const v2Only = [
-    ['vscode/editor/selectionChanged', { uri: 'file:///a.ts', version: 1, attachmentIds: ['ctx-1'] }],
-    ['vscode/editor/activeEditorChanged', { uri: 'file:///b.ts' }],
-    ['vscode/diagnosticsChanged', { uri: 'file:///c.ts', attachmentIds: ['ctx-2'] }],
-  ];
-  for (const [method, params] of v2Only) {
-    server.notify(method, params);
-    const frame = await v2.next();
-    assert.strictEqual(frame.method, method);
-  }
-  assert.strictEqual(v1.frames.length, 0, 'v1 clients must never receive v2-only notifications');
-
-  server.notify('vscode/contextChanged', { revision: 2, attachmentIds: [] });
-  assert.strictEqual((await v1.next()).method, 'vscode/contextChanged');
-  assert.strictEqual((await v2.next()).method, 'vscode/contextChanged');
-});
-
-test(
-  'CH1 v2 QA rejects content-bearing v2 notification payloads via schema (QA finding B3-01)',
-  async (t) => {
-    const server = await new VersionedBridgeServer().start();
-    t.after(() => server.close());
-
-    const v2 = client(server.port);
-    t.after(() => v2.close());
-    v2.send(initializeFrame(server, 1, 2));
-    await v2.next();
-
-    const payloads = [
-      {
-        method: 'vscode/editor/selectionChanged',
-        params: { uri: 'file:///a.ts', version: 1, attachmentIds: ['ctx-1'], content: 'selection body should be rejected' },
-      },
-      {
-        method: 'vscode/editor/activeEditorChanged',
-        params: { uri: 'file:///b.ts', body: 'editor body should be rejected' },
-      },
-      {
-        method: 'vscode/diagnosticsChanged',
-        params: { uri: 'file:///c.ts', attachmentIds: ['ctx-2'], content: 'diagnostics body should be rejected' },
-      },
-    ];
-    for (const { method, params } of payloads) {
-      const before = v2.frames.length;
-      assert.throws(() => server.notify(method, params), /schema|content|body/);
-      assert.strictEqual(v2.frames.length, before, `no content payload should reach v2 for ${method}`);
-    }
-  }
-);

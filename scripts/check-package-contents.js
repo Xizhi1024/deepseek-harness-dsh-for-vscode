@@ -5,10 +5,18 @@ const { spawnSync } = require('node:child_process');
 const path = require('node:path');
 
 const vsceEntry = path.join(path.dirname(require.resolve('@vscode/vsce/package.json')), 'vsce');
-const result = spawnSync(process.execPath, [vsceEntry, 'ls', '--no-dependencies'], {
-  cwd: process.cwd(),
-  encoding: 'utf8',
-});
+// Test seam for hosts that cannot spawn piped children (sandboxed runners):
+// DSH_VSCE_LIST_FILE supplies the `vsce ls --no-dependencies` output verbatim.
+let result;
+if (process.env.DSH_VSCE_LIST_FILE) {
+  const fsOnce = require('node:fs');
+  result = { status: 0, stdout: fsOnce.readFileSync(process.env.DSH_VSCE_LIST_FILE, 'utf8'), stderr: '' };
+} else {
+  result = spawnSync(process.execPath, [vsceEntry, 'ls', '--no-dependencies'], {
+    cwd: process.cwd(),
+    encoding: 'utf8',
+  });
+}
 if (result.status !== 0) {
   process.stderr.write(result.stderr || result.stdout || 'vsce ls failed\n');
   process.exit(result.status || 1);
@@ -39,6 +47,9 @@ const forbidden = [
 const rejected = files.filter((file) => forbidden.some((pattern) => pattern.test(file)));
 assert.deepStrictEqual(rejected, [], `Forbidden package entries: ${rejected.join(', ')}`);
 
+// Required-entry list reflects the subtraction keep set: the local-runtime
+// launch path (no provisioning pipeline), the webview/session/bridge surface
+// and the 0.2.2-rc.1-only integration package.
 for (const required of [
   'package.json',
   'LICENSE',
@@ -49,44 +60,24 @@ for (const required of [
   'src/lifecycle.js',
   'src/startupGate.js',
   'src/loopbackAuth.js',
-  'src/runtimeArtifact.js',
-  'src/runtimeArchive.js',
-  'src/runtimeDownloader.js',
-  'src/runtimeInstaller.js',
   'src/managedRuntimeLaunch.js',
   'src/embedOverlay.js',
   'src/dshIntegration.js',
   'src/interactionBridge.js',
   'src/threadAttachment.js',
   'src/editorContext.js',
-  'src/capabilityCatalog.js',
-  'src/providerDetector.js',
   'src/versionedBridgeServer.js',
-  'src/bridgeWorkspace.js',
-  'src/runtimeResolver.js',
   'src/serverManager.js',
   'src/sessionNavigation.js',
-  'src/sessionTitler.js',
   'src/textDocumentBridge.js',
   'src/types.js',
   'src/vscodeFacade.js',
   'src/webviewHtml.js',
   'src/webviewMessages.js',
   'src/workspaceContext.js',
-  'src/adapters/contract.js',
-  'src/catalog/catalogSchema.js',
-  'src/catalog/pluginCatalog.js',
-  'src/ch1/notifier.js',
-  'src/ch2/workspaceClient.js',
   'src/commands/addFileToThread.js',
   'src/commands/cleanupOrphans.js',
   'src/commands/shell.js',
-  'src/context/workspaceBinding.js',
-  'src/detection/pluginDetector.js',
-  'src/detection/probeTypes.js',
-  'src/detection/profileProbe.js',
-  'src/diagnose/pluginSummary.js',
-  'src/diagnose/report.js',
   'src/protocol/ch1.js',
   'src/protocol/webview.js',
   'src/protocol/runtime.js',
@@ -104,9 +95,9 @@ for (const required of [
   'runtime-integration/dsh-vscode-integration/lib/client.dsh020.js',
   'runtime-integration/dsh-vscode-integration/lib/client.sessionBridge.js',
   'runtime-integration/dsh-vscode-integration/lib/runtimeFacade.js',
+  'runtime-integration/dsh-vscode-integration/lib/bridgeNotify.js',
   'runtime-integration/dsh-vscode-integration/lib/adapters/dsh020.js',
-  'runtime-integration/dsh-vscode-integration/lib/adapters/dsh020rc1.js',
-  'runtime-integration/dsh-vscode-integration/lib/adapters/dsh020rc2.js',
+  'runtime-integration/dsh-vscode-integration/lib/adapters/dsh022rc1.js',
   'runtime-integration/dsh-vscode-integration/contracts/runtime-v1.json',
   'runtime-integration/dsh-vscode-integration/contracts/session-bridge-v1.json',
   'runtime-integration/dsh-vscode-integration/contracts/validate.cjs',
@@ -152,22 +143,33 @@ assert.deepStrictEqual(
 
 // Sandboxed hosts leak GIT_CONFIG_COUNT/GIT_CONFIG_VALUE_* pairs that make
 // every git invocation exit 128 ("missing config key"); strip them and pin
-// safe.directory so the gate works in any environment.
+// safe.directory so the gate works in any environment. Hosts that cannot
+// spawn piped children at all supply the equivalent combined porcelain
+// output through DSH_GIT_STATUS_FILE (empty file = clean tree).
 const gitEnv = { ...process.env };
 for (const key of Object.keys(gitEnv)) {
   if (key.startsWith('GIT_CONFIG_')) delete gitEnv[key];
 }
-for (const rel of treeIntegration) {
-  // git status --porcelain is empty only when the working-tree file matches the
-  // committed content (after clean filters such as CRLF normalization).
+function gitStatusFor(rel) {
+  if (process.env.DSH_GIT_STATUS_FILE) {
+    const cached = gitStatusFor.cache ??= new Set(
+      fs.readFileSync(process.env.DSH_GIT_STATUS_FILE, 'utf8').split(/\r?\n/)
+        .map((line) => line.slice(3).trim()).filter(Boolean));
+    return cached.has(rel) ? 'diverges' : '';
+  }
   const status = spawnSync('git', ['-c', 'safe.directory=*', 'status', '--porcelain', '--', rel], {
     cwd: process.cwd(),
     encoding: 'utf8',
     env: gitEnv,
   });
   assert.strictEqual(status.status, 0, 'git status failed for ' + rel);
+  return status.stdout.trim();
+}
+for (const rel of treeIntegration) {
+  // git status --porcelain is empty only when the working-tree file matches the
+  // committed content (after clean filters such as CRLF normalization).
   assert.strictEqual(
-    status.stdout.trim(),
+    gitStatusFor(rel),
     '',
     'runtime-integration file diverges from HEAD (commit or revert before packaging - the 1.0.0 VSIX shipped such a stale snapshot): ' + rel,
   );

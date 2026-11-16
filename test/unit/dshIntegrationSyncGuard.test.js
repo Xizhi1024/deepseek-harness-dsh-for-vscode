@@ -25,19 +25,17 @@ const DEV_FILES = [
   'lib/client.sessionBridge.js',
   'lib/runtimeFacade.js',
   'lib/adapters/dsh020.js',
-  'lib/adapters/dsh020rc1.js',
-  'lib/adapters/dsh020rc2.js',
+  'lib/adapters/dsh022rc1.js',
+  'lib/bridgeNotify.js',
   'contracts/runtime-v1.json',
   'contracts/session-bridge-v1.json',
   'contracts/validate.cjs',
-  'lib/tools.js',
-  'lib/lmRoute.js',
-  'lib/fimRoutes.js',
   'lib/linkRoutes.js',
-  'lib/compatSessionRoutes.js',
   'lib/editObserver.js',
 ];
-const OLD_FILES = ['package.json', 'lib/index.js', 'lib/client.js', 'lib/tools.js', 'lib/lmRoute.js'];
+// Files an older installed extension version knew how to write (subset of
+// the current allow-list; tools.js/lmRoute.js are gone with the subtraction).
+const OLD_FILES = ['package.json', 'lib/index.js', 'lib/client.js', 'lib/editObserver.js'];
 
 function makeExtensionRoot(version, files, payload) {
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-ext-')));

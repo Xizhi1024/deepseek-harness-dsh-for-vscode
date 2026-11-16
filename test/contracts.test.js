@@ -181,13 +181,26 @@ test('editor title exposes one persistent icon and DSH view title exposes only t
     'dsh.addActiveSelection',
     'dsh.addSelectionToThread',
     'dsh.addFileToThread',
+    'dsh.addFolderToThread',
     'dsh.addProblems',
     'dsh.newSession',
     'dsh.switchSession',
-    'dsh.capabilities',
-    'dsh.diagnose'
+    'dsh.openSessionHistory',
+    'dsh.ctrlIEdit',
+    'dsh.ctrlKEdit'
   ]) {
     assert.ok(commandIds.has(command), `${command} remains available in the command palette`);
+  }
+  // Subtraction contract: cut surfaces must never come back unnoticed.
+  for (const command of [
+    'dsh.capabilities',
+    'dsh.diagnose',
+    'dsh.onboarding',
+    'dsh.mcp.refresh',
+    'dsh.mcp.forgetConsent',
+    'dsh.fim.setApiKey'
+  ]) {
+    assert.ok(!commandIds.has(command), `${command} was cut and must not be contributed`);
   }
 });
 
@@ -200,7 +213,6 @@ test('extension-host smoke expectations cover every contributed command id', () 
     'dsh.addFolderToThread',
     'dsh.addProblems',
     'dsh.addSelectionToThread',
-    'dsh.capabilities',
     'dsh.changes.accept',
     'dsh.changes.focus',
     'dsh.changes.openDiff',
@@ -210,20 +222,15 @@ test('extension-host smoke expectations cover every contributed command id', () 
     'dsh.cleanupOrphans',
     'dsh.ctrlIEdit',
     'dsh.ctrlKEdit',
-    'dsh.diagnose',
     'dsh.focusSidebar',
-    'dsh.mcp.forgetConsent',
-    'dsh.mcp.refresh',
+    'dsh.newInstance',
     'dsh.newSession',
     'dsh.openInBrowser',
     'dsh.openSessionHistory',
-    'dsh.fim.setApiKey',
-    'dsh.restartServer',
     'dsh.restartClean',
+    'dsh.restartServer',
     'dsh.stopServer',
     'dsh.switchSession',
-    'dsh.onboarding',
-    'dsh.newInstance',
   ].sort();
   assert.deepStrictEqual(smokeExpected, contributed);
   const commandOrder = manifest.contributes.commands.map((entry) => entry.command);
@@ -235,10 +242,6 @@ test('extension-host smoke expectations cover every contributed command id', () 
   assert.ok(
     commandOrder.indexOf('dsh.openSessionHistory') === commandOrder.indexOf('dsh.switchSession') + 1,
     'dsh.openSessionHistory must be contributed immediately after dsh.switchSession'
-  );
-  assert.ok(
-    commandOrder.indexOf('dsh.fim.setApiKey') === commandOrder.indexOf('dsh.mcp.refresh') + 1,
-    'dsh.fim.setApiKey must be contributed immediately after dsh.mcp.refresh'
   );
 });
 
@@ -271,56 +274,29 @@ test('dsh.features.* configuration keys mirror the featureRegistry catalog (L1/L
     assert.strictEqual(entry.type, 'boolean', feature.id + ' must be a boolean switch');
     assert.strictEqual(entry.default, feature.defaultEnabled, feature.id + ' default must match defaultEnabled');
   }
-  assert.strictEqual(properties['dsh.features.call-export'].scope, 'machine', 'call-export must be machine-scoped');
   assert.strictEqual(properties['dsh.features.ctrl-i'].scope, 'machine', 'ctrl-i must be machine-scoped');
-  assert.strictEqual(properties['dsh.features.exports'].scope, 'machine', 'exports must be machine-scoped');
 });
 
-test('CH1 v3 method table freezes 35 methods including extensions/callExport', () => {
-  assert.strictEqual(METHODS_V3.length, 35);
-  assert.ok(METHODS_V3.includes('vscode/extensions/callExport'));
+test('CH1 v3 method table freezes the single editor-open method', () => {
+  assert.deepStrictEqual(METHODS_V3, ['vscode/editor/open']);
 });
 
-test('R23 language-model chat provider contribution and routing config are frozen', () => {
-  const providers = manifest.contributes.languageModelChatProviders;
-  assert.deepStrictEqual(providers, [{ vendor: 'dsh', displayName: '%dsh.lm.vendor%' }]);
-  assert.ok(manifest.activationEvents.includes('onLanguageModelChatProvider:dsh'));
+test('subtraction: language-model chat provider contribution and routing config are gone', () => {
+  assert.strictEqual(manifest.contributes.languageModelChatProviders, undefined);
+  assert.ok(!manifest.activationEvents.includes('onLanguageModelChatProvider:dsh'));
   const properties = manifest.contributes.configuration.properties;
-  assert.strictEqual(properties['dsh.lm.route'].default, 'off');
-  assert.deepStrictEqual(properties['dsh.lm.route'].enum, ['off', 'fixed', 'dynamic']);
-  assert.strictEqual(properties['dsh.features.lm-route'].default, false);
-  assert.strictEqual(properties['dsh.features.lm-route'].type, 'boolean');
+  assert.ok(!Object.hasOwn(properties, 'dsh.lm.route'), 'dsh.lm.route was cut');
+  assert.ok(!Object.hasOwn(properties, 'dsh.features.lm-route'), 'dsh.features.lm-route was cut');
 });
 
-test('E-asm-2 chat participant contribution, activation events, and FIM config are frozen', () => {
-  assert.deepStrictEqual(manifest.contributes.chatParticipants, [{
-    id: 'dsh',
-    name: '%dsh.participant.name%',
-    description: '%dsh.participant.description%',
-  }]);
-  assert.ok(manifest.activationEvents.includes('onChatParticipant:dsh'));
+test('subtraction: chat participant contribution and FIM config are gone', () => {
+  assert.strictEqual(manifest.contributes.chatParticipants, undefined);
+  assert.ok(!manifest.activationEvents.includes('onChatParticipant:dsh'));
   assert.ok(manifest.activationEvents.includes('onCommand:dsh.openSessionHistory'));
-  assert.ok(manifest.activationEvents.includes('onCommand:dsh.fim.setApiKey'));
 
   const properties = manifest.contributes.configuration.properties;
-  assert.strictEqual(properties['dsh.features.chat-participant'].type, 'boolean');
-  assert.strictEqual(properties['dsh.features.chat-participant'].default, true);
-  assert.strictEqual(properties['dsh.features.tab-completion'].type, 'boolean');
-  assert.strictEqual(properties['dsh.features.tab-completion'].default, false);
-  assert.strictEqual(properties['dsh.fim.model'].type, 'string');
-  assert.strictEqual(properties['dsh.fim.model'].default, '');
-  assert.strictEqual(properties['dsh.fim.model'].scope, 'machine');
-  assert.ok(
-    !Object.hasOwn(properties, 'dsh.fim.apiKey'),
-    'dsh.fim.apiKey must never be contributed as a configuration key'
-  );
-  // 1.0.1: the DSH-side /api/fim route is owned by dsh-vscode-integration, so
-  // the upstream endpoint moved into an extension-side machine-scoped setting
-  // (injected into the DSH spawn env as DSH_FIM_BASE_URL). The API key stays
-  // in VS Code secretStorage and must never become a configuration key.
-  assert.ok(Object.hasOwn(properties, 'dsh.fim.baseUrl'), 'dsh.fim.baseUrl must be contributed since 1.0.1');
-  assert.strictEqual(properties['dsh.fim.baseUrl'].type, 'string');
-  assert.strictEqual(properties['dsh.fim.baseUrl'].default, '');
-  assert.strictEqual(properties['dsh.fim.baseUrl'].scope, 'machine');
-  assert.ok(!Object.hasOwn(properties, 'dsh.fim.api'), 'dsh.fim.api must not be contributed');
+  assert.ok(!Object.hasOwn(properties, 'dsh.features.chat-participant'), 'chat-participant switch was cut');
+  assert.ok(!Object.hasOwn(properties, 'dsh.features.tab-completion'), 'tab-completion switch was cut');
+  assert.ok(!Object.hasOwn(properties, 'dsh.fim.model'), 'dsh.fim.model was cut');
+  assert.ok(!Object.hasOwn(properties, 'dsh.fim.baseUrl'), 'dsh.fim.baseUrl was cut');
 });

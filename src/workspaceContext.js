@@ -72,7 +72,6 @@ function createWorkspaceContext(vscode, extensionContext, globalStorageUri = ext
         autoStart: settings.get('autoStart', true),
         profile: String(settings.get('profile', MANAGED_PROFILE) || MANAGED_PROFILE),
         closePolicy: normalizeClosePolicy(settings.get('closePolicy')),
-        runtimeManifestUrl: String(settings.get('runtime.manifestUrl', '') || ''),
         runtimeVersion: String(settings.get('runtime.version', '') || ''),
         localPackageRoot: String(settings.get('local.packageRoot', '') || ''),
         localNodePath: String(settings.get('local.nodePath', '') || ''),

@@ -11,10 +11,10 @@ test('session wire fixtures exercise the deployed canonical schemas', () => {
 });
 
 test('capability reports pair their runtime version with the exact adapter', () => {
-  const features = Object.fromEntries(['workspaces', 'sessions', 'prompt', 'follow', 'cancelSession', 'toolObservation', 'lmRoute', 'fim']
+  const features = Object.fromEntries(['workspaces', 'sessions', 'prompt', 'follow', 'cancelSession', 'toolObservation']
     .map((name) => [name, { state: 'available' }]));
-  const report = { protocolVersion: 1, adapterId: 'dsh-0.2.0-rc.2', runtimeVersion: '0.2.0-rc.2',
-    integrationVersion: '0.11.0', runtimeInstanceId: 'runtime-1', reconnectMode: 'snapshot-reconcile', features };
+  const report = { protocolVersion: 1, adapterId: 'dsh-0.2.2-rc.1', runtimeVersion: '0.2.2-rc.1',
+    integrationVersion: '0.12.0', runtimeInstanceId: 'runtime-1', reconnectMode: 'snapshot-reconcile', features };
   assert.equal(contract.validateCapabilityReport(report), true);
   assert.equal(contract.validateCapabilityReport({ ...report, runtimeVersion: '0.2.0-rc.1' }), false, 'mixed pairs are rejected');
   assert.equal(contract.validateCapabilityReport({ ...report, runtimeVersion: '0.3.0-rc.1', adapterId: 'dsh-0.3.0-rc.1' }), false, 'unknown pairs are rejected');

@@ -53,7 +53,7 @@ const STARTUP_ERRORS = Object.freeze({
   RUNTIME_NOT_INSTALLED: Object.freeze({
     retryable: true,
     template: 'Official DSH is not installed. Install it with `npm install -g @deepseek-ai/dsh`, then reload VS Code; the extension will create or reuse the selected DSH home automatically.',
-    diagnoseHint: 'Install the official DSH package or configure dsh.runtime.manifestUrl, then retry.',
+    diagnoseHint: 'Install the official DSH package, then retry.',
   }),
   RUNTIME_NODE_MISSING: Object.freeze({
     retryable: true,

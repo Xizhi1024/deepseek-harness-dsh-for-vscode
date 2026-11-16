@@ -2,33 +2,29 @@ import { readFileSync, statSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import net from 'node:net';
 
-import { createBridgeTools } from './tools.js';
+import { createBridgeNotify } from './bridgeNotify.js';
 import { createEditObserver } from './editObserver.js';
-import { createLmRoutes } from './lmRoute.js';
-import { createFimRoutes } from './fimRoutes.js';
 import { createLinkRoutes, editorOpenViaBridge } from './linkRoutes.js';
-import { installCompatSessionRoutes, installCompatWorkspaceRoutes } from './compatSessionRoutes.js';
 import { installRuntimeFacade } from './runtimeFacade.js';
-import { createDsh020rc1Adapter } from './adapters/dsh020rc1.js';
-import { createDsh020rc2Adapter } from './adapters/dsh020rc2.js';
+import { createDsh022rc1Adapter } from './adapters/dsh022rc1.js';
 
 // Explicit selection table: one adapter factory per exact target version,
 // mirroring TARGET_RUNTIME_IDENTITIES in adapters/dsh020.js and the adapterId
 // enum in contracts/runtime-v1.json; an unknown version never gets a facade.
+// The subtraction keeps exactly one target: DSH 0.2.2-rc.1.
 const TARGET_ADAPTER_FACTORIES = Object.freeze({
-  '0.2.0-rc.1': createDsh020rc1Adapter,
-  '0.2.0-rc.2': createDsh020rc2Adapter,
+  '0.2.2-rc.1': createDsh022rc1Adapter,
 });
 
 const packageJson = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
 
-// 'webServer' MUST be declared: createLmRoutes touches ctx.webServer at
+// 'webServer' MUST be declared: createLinkRoutes touches ctx.webServer at
 // construction time and cordis throws 'cannot get property "webServer"
 // without inject' — which aborts the whole plugin tree at boot (the DSH
 // process exits before the sidebar ever connects). This package is only
 // installed into extension-owned homes, where the web profile always
 // provides the webServer service.
-const inject = ['tools', 'llm', 'webServer'];
+const inject = ['webServer'];
 const name = 'dsh-vscode-integration';
 
 // ---------------------------------------------------------------------------
@@ -56,16 +52,6 @@ function observeToolsEnabled(env = process.env) {
   const value = env && env[OBSERVE_TOOLS_ENV];
   if (typeof value !== 'string') return true;
   return !['0', 'off', 'false', 'no'].includes(value.trim().toLowerCase());
-}
-
-function failure(request, message) {
-  return {
-    rpcId: request.rpcId,
-    result: {
-      ok: false,
-      error: { code: 'internal', message, details: {} },
-    },
-  };
 }
 
 async function openThroughBridge(path, signal, env = process.env) {
@@ -353,117 +339,6 @@ function createWatchdogMonitor({
   return monitor;
 }
 
-// ---------------------------------------------------------------------------
-// Cross-version openPath bridge (0.8.1). The apiProxy service — provided by
-// dsh-host-apiproxy — was removed upstream in 0.1.2-rc.1; the capability
-// moved to the sessionController service with a plain (path, signal)
-// signature instead of the Typert client-request envelope. Static-injecting
-// either name now aborts boot on the other runtime line ("N entries did not
-// activate"), so both surfaces are claimed dynamically via ctx.inject:
-// whichever service this runtime provides gets wrapped; a runtime with
-// neither keeps its native opener and logs one warning.
-// ---------------------------------------------------------------------------
-const OPEN_PATH_SURFACES = Object.freeze([
-  {
-    service: 'apiProxy',
-    envelope: true,
-    pick: (ctx) => (ctx.apiProxy && typeof ctx.apiProxy.host === 'object' ? ctx.apiProxy.host : null),
-  },
-  {
-    service: 'sessionController',
-    envelope: false,
-    pick: (ctx) => (ctx.sessionController && typeof ctx.sessionController === 'object' ? ctx.sessionController : null),
-  },
-]);
-
-/**
- * Wrap one host surface's openPath. Envelope mode keeps the Typert
- * client-request shape (request.rpcId / request.payload.path); plain mode
- * takes (path, signal) and falls back to the runtime's original opener when
- * the bridge declines or fails.
- * @param {object} ctx service scope carrying the surface.
- * @param {{service: string, envelope: boolean, pick: Function}} surface
- * @param {Function} openImpl bridge opener (path, signal) => Promise.
- * @returns {Function|null} unwrap function when claimed, null otherwise.
- */
-function claimOpenPathSurface(ctx, surface, openImpl) {
-  const target = surface.pick(ctx);
-  if (!target || typeof target.openPath !== 'function') return null;
-  const original = target.openPath;
-  if (surface.envelope) {
-    target.openPath = async (request, signal) => {
-      const targetPath = request && request.payload && request.payload.path;
-      if (typeof targetPath !== 'string' || targetPath.length === 0) {
-        return failure(request, 'path open failed: a path is required');
-      }
-      try {
-        await openImpl(targetPath, signal);
-        return { rpcId: request.rpcId, result: { ok: true, value: { opened: true } } };
-      } catch (error) {
-        const message = error instanceof Error ? error.message : String(error);
-        return failure(request, `path open failed: ${message}`);
-      }
-    };
-  } else {
-    target.openPath = async (path, signal) => {
-      if (typeof path === 'string' && path.length > 0) {
-        try {
-          await openImpl(path, signal);
-          return;
-        } catch {
-          // bridge declined — fall through to the runtime's native opener
-        }
-      }
-      return original.call(target, path, signal);
-    };
-  }
-  return () => {
-    target.openPath = original;
-  };
-}
-
-/**
- * Register dynamic inject claims for every known openPath surface. The
- * first service that appears and carries an openPath function wins; later
- * candidates are ignored, and surfaces that never appear cost nothing. When
- * no surface shows up within warnDelayMs, one warning is logged (path
- * opening stays native) instead of blocking activation.
- */
-function installOpenPathBridge(ctx, options = {}) {
-  const openImpl = options.openImpl || openThroughBridge;
-  const warnDelayMs = options.warnDelayMs === undefined ? 10000 : options.warnDelayMs;
-  if (typeof ctx.inject !== 'function') {
-    console.warn('[dsh-vscode-integration] ctx.inject unavailable; path opening stays native');
-    return () => {};
-  }
-  let teardown = null;
-  for (const surface of OPEN_PATH_SURFACES) {
-    ctx.inject([surface.service], (scope) => {
-      if (teardown) return;
-      const release = claimOpenPathSurface(scope, surface, openImpl);
-      if (!release) return;
-      teardown = release;
-      console.log(`[dsh-vscode-integration] openPath bridge armed via ${surface.service}`);
-      return () => {
-        release();
-        if (teardown === release) teardown = null;
-      };
-    });
-  }
-  if (typeof warnDelayMs === 'number' && warnDelayMs > 0) {
-    const timer = setTimeout(() => {
-      if (!teardown) {
-        console.warn('[dsh-vscode-integration] no apiProxy/sessionController service appeared; path opening stays native');
-      }
-    }, warnDelayMs);
-    if (typeof timer.unref === 'function') timer.unref();
-  }
-  return () => {
-    if (teardown) teardown();
-    teardown = null;
-  };
-}
-
 function apply(ctx) {
   const runtimeVersion = process.env.DSH_VSCODE_RUNTIME_VERSION;
   const targetRuntime = Object.prototype.hasOwnProperty.call(TARGET_ADAPTER_FACTORIES, runtimeVersion);
@@ -481,21 +356,11 @@ function apply(ctx) {
     };
   }, 'dsh-vscode-integration: C1 watchdog');
 
-  // Cross-version openPath bridge: claimed dynamically per runtime line so
-  // no service name is ever statically awaited (see installOpenPathBridge).
-  ctx.effect(() => {
-    // Target openPath is private; editor links use the explicit public bridge.
-    if (targetRuntime) return () => {};
-    const stop = installOpenPathBridge(ctx);
-    return () => {
-      if (typeof stop === 'function') stop();
-    };
-  }, 'dsh-vscode-integration: cross-version openPath bridge');
-
-  // Cross-version session REST bridge: on runtimes that removed the
-  // apiproxy REST surface (0.1.2-rc.1+, sessionController service present)
-  // this mounts the frozen wire routes the extension speaks. Old runtimes
-  // keep their native routes — the inject never fires there.
+  // Target-only facade: the authenticated runtime surface the extension
+  // speaks. An unknown DSH_VSCODE_RUNTIME_VERSION mounts nothing (fail
+  // closed) — legacy REST translation and private-surface patching were
+  // removed with the subtraction; the extension only launches exact
+  // supported target versions.
   if (targetRuntime) ctx.inject(['sessionController', 'workspaceController', 'webServer'], (scope) => {
     const runtimeInstanceId = process.env.DSH_VSCODE_RUNTIME_INSTANCE_ID;
     const adapter = TARGET_ADAPTER_FACTORIES[runtimeVersion]({ ctx: scope, runtimeInstanceId,
@@ -503,23 +368,14 @@ function apply(ctx) {
     const facade = installRuntimeFacade({ ctx: scope, adapter, runtimeInstanceId, token: process.env.DSH_VSCODE_API_TOKEN });
     return () => facade.dispose();
   });
-  if (!targetRuntime) ctx.inject(['sessionController', 'webServer'], (scope) => {
-    const routes = installCompatSessionRoutes(scope);
-    console.log('[dsh-vscode-integration] session REST compat routes mounted (/api/session.*, /api/events.mux)');
-    return () => routes.dispose();
-  });
-  if (!targetRuntime) ctx.inject(['sessionController', 'workspaceController', 'webServer'], (scope) => {
-    const routes = installCompatWorkspaceRoutes(scope);
-    console.log('[dsh-vscode-integration] workspace REST compat routes mounted');
-    return () => routes.dispose();
-  });
 
   ctx.effect(() => {
-    // Descriptors are built register()-shaped (JSON-Schema roots); the
-    // spec-shaped SDK defineTool helper must never wrap them implicitly.
-    const bridge = createBridgeTools({
+    // Minimal CH1 transport for outbound notifications only (the agent-tool
+    // bridge was cut; the initialize handshake is still required because the
+    // extension's bridge server drops notifications from uninitialized
+    // connections).
+    const bridge = createBridgeNotify({
       env: process.env,
-      ctx,
       net,
       version: packageJson.version,
     });
@@ -539,19 +395,7 @@ function apply(ctx) {
       if (observer) observer.dispose();
       if (started && typeof started.stop === 'function') started.stop();
     };
-  }, 'dsh-vscode-integration: vscode bridge tools + edit observer');
-
-  ctx.effect(() => {
-    const routes = createLmRoutes({ env: process.env, ctx });
-    return () => routes.dispose();
-  }, 'dsh-vscode-integration: /api/lm routes');
-
-  // Tab completion: mounts POST /api/fim only when the extension injected
-  // DSH_FIM_BRIDGE_TOKEN (feature off => no route, zero surface).
-  ctx.effect(() => {
-    const fim = createFimRoutes({ env: process.env, ctx });
-    return () => fim.dispose();
-  }, 'dsh-vscode-integration: /api/fim route');
+  }, 'dsh-vscode-integration: edit observer bridge');
 
   // B3 (issue #6): same-origin open-link route for reply-path linkify. The
   // browser client POSTs { path, line, col }; this side resolves relative
@@ -574,11 +418,8 @@ function apply(ctx) {
 
 export {
   apply,
-  claimOpenPathSurface,
   inject,
-  installOpenPathBridge,
   name,
-  OPEN_PATH_SURFACES,
   observeToolsEnabled,
   openThroughBridge,
   parseHeartbeat,

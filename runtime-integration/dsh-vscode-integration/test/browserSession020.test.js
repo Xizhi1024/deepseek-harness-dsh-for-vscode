@@ -182,7 +182,7 @@ function bridgeFixture() {
     addEventListener: (_, fn) => { receive = fn; }, removeEventListener() {},
   };
   const bridge = createSessionBridge({ ctx: f.ctx, createBrowserSessionAdapter, window: win,
-    runtimeIdentity: { runtimeVersion: '0.2.0-rc.1', adapterId: 'dsh-0.2.0-rc.1' }, nonce: 'a'.repeat(32) });
+    runtimeIdentity: { runtimeVersion: '0.2.2-rc.1', adapterId: 'dsh-0.2.2-rc.1' }, nonce: 'a'.repeat(32) });
   const emit = (message, overrides = {}) => receive({ source: win.parent, origin: 'null', data: message, ...overrides });
   const hello = { ...base, type: 'hello-init', nonce: 'a'.repeat(32) };
   const request = (requestId, method, params) => ({ ...base, type: 'request', requestId, method, params });
@@ -227,7 +227,7 @@ test('bridge shares same-id capture and cancels retained result before delivery'
   g.bridge.dispose();
 });
 
-for (const runtimeVersion of ['0.2.0-rc.1', '0.2.0-rc.2']) {
+for (const runtimeVersion of ['0.2.2-rc.1']) {
 test(`target entry uses chunks and never touches legacy current/open or the DOM observer (${runtimeVersion})`, async () => {
   const f = fixture();
   const listeners = new Set();

@@ -10,15 +10,14 @@ const identity = { surfaceId: 'sidebar', surfaceEpoch: 7 };
 const base = { channel: 'dsh-vscode-session', version: 1, ...identity };
 const available = { state: 'available' };
 const runtimePairs = {
-  '0.2.0-rc.1': 'dsh-0.2.0-rc.1',
-  '0.2.0-rc.2': 'dsh-0.2.0-rc.2',
+  '0.2.2-rc.1': 'dsh-0.2.2-rc.1',
 };
 const ackFor = (version) => ({ ...base, type: 'hello-ack', runtimeVersion: version, adapterId: runtimePairs[version],
   capabilities: { navigation: available, targetObservation: available, insertion: available, theme: available, clipboard: available } });
-const hello = ackFor('0.2.0-rc.1');
+const hello = ackFor('0.2.2-rc.1');
 const target = { ...identity, selectionGeneration: 1, state: 'known', sessionId: 'A' };
 
-function fixture(expectedIdentity = { runtimeVersion: '0.2.0-rc.1', adapterId: 'dsh-0.2.0-rc.1' }) {
+function fixture(expectedIdentity = { runtimeVersion: '0.2.2-rc.1', adapterId: 'dsh-0.2.2-rc.1' }) {
   let receive;
   let unsubscribed = false;
   const sent = [];
@@ -77,13 +76,13 @@ test('proxy same-id requests share work and dispose clears their lifetime', asyn
   assert.equal(f.proxy.getDiagnostics().pendingRequests, 0);
 });
 
-test('proxy handshakes on the rc.2 pair and rejects a mismatched runtime identity', async () => {
-  const f = fixture({ runtimeVersion: '0.2.0-rc.2', adapterId: 'dsh-0.2.0-rc.2' });
+test('proxy handshakes on the exact identity pair and rejects a mismatched runtime identity', async () => {
+  const f = fixture({ runtimeVersion: '0.2.2-rc.1', adapterId: 'dsh-0.2.2-rc.1' });
   const work = f.proxy.navigate('A', { requestId: 'nav' });
-  assert.equal(validateSessionMessage(ackFor('0.2.0-rc.2')), true, 'contract accepts the rc.2 ack');
-  f.receive(hello); assert.equal(f.sent.length, 0, 'an rc.1 ack never readies an rc.2 lease');
-  f.receive({ ...ackFor('0.2.0-rc.2'), adapterId: 'dsh-0.2.0-rc.1' }); assert.equal(f.sent.length, 0, 'mixed pairs are rejected');
-  f.receive(ackFor('0.2.0-rc.2')); assert.equal(f.sent.length, 1, 'the real rc.2 pair readies the proxy');
+  assert.equal(validateSessionMessage(ackFor('0.2.2-rc.1')), true, 'contract accepts the target ack');
+  f.receive({ ...ackFor('0.2.2-rc.1'), runtimeVersion: '0.2.0-rc.2' }); assert.equal(f.sent.length, 0, 'a foreign runtime ack never readies the lease');
+  f.receive({ ...ackFor('0.2.2-rc.1'), adapterId: 'dsh-0.2.0-rc.1' }); assert.equal(f.sent.length, 0, 'mixed pairs are rejected');
+  f.receive(ackFor('0.2.2-rc.1')); assert.equal(f.sent.length, 1, 'the real identity pair readies the proxy');
   f.receive({ ...base, type: 'result', requestId: 'nav', ok: true, value: target });
   assert.equal((await work).sessionId, 'A');
   f.proxy.dispose();
@@ -94,7 +93,7 @@ test('proxy construction fails closed without an expected runtime identity', () 
     postMessage: () => true, subscribeMessages: () => () => {} }), { code: 'INVALID_ARGUMENT' });
 });
 
-function shell(version = '0.2.0-rc.1') {
+function shell(version = '0.2.2-rc.1') {
   const html = framePage({ url: 'http://127.0.0.1:3999', runtimeVersion: version, surfaceIdentity: identity });
   const script = html.match(/<script>([\s\S]*?)<\/script>/)[1];
   const frameListeners = {};
@@ -124,7 +123,7 @@ test(`target shell issues bounded host-first hello with nonce and isolates ifram
   assert.ok(s.html.includes(`dsh_runtime=${encodeURIComponent(version)}`), 'the frame URL stamps the selected runtime');
   const ack = ackFor(version);
   const emit = (message, origin = 'http://127.0.0.1:3999') => s.windowListeners.message({ source: s.frame.contentWindow, origin, data: message });
-  emit(ackFor(version === '0.2.0-rc.1' ? '0.2.0-rc.2' : '0.2.0-rc.1')); assert.equal(s.host.length, 1, 'a foreign runtime ack never readies the shell');
+  emit({ ...ackFor(version), runtimeVersion: '0.2.0-rc.1', adapterId: 'dsh-0.2.0-rc.1' }); assert.equal(s.host.length, 1, 'a foreign runtime ack never readies the shell');
   emit(ack, 'https://wrong.invalid'); assert.equal(s.host.length, 1);
   emit(ack); assert.equal(s.host.at(-1).type, 'hello-ack');
   emit({ ...base, type: 'targetChanged', target }); assert.equal(s.host.at(-1).type, 'targetChanged');

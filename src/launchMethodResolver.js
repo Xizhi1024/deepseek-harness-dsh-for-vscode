@@ -4,12 +4,17 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { execFile } = require('node:child_process');
 
-const { packageRootsFromShim } = require('./shimResolver');
-const { nodeCandidates, detectDshPackageNear } = require('./localRuntimeResolver');
+const { nodeCandidates, detectDshPackageNear, packageRootsFromShim } = require('./localRuntimeResolver');
 const { MANAGED_PROFILE } = require('./managedRuntimeLaunch');
 
-/** Valid dsh.launch.method values. 'auto' = managed first, then command. */
-const LAUNCH_METHODS = Object.freeze(['auto', 'managed', 'command']);
+/**
+ * Valid dsh.launch.method values. 'auto' resolves the locally installed
+ * official package (resolveLocalDshRuntime in localRuntimeResolver);
+ * 'command' resolves the dsh command from PATH. The provisioning-era
+ * 'managed' method was removed with the subtraction; a stale 'managed'
+ * setting normalizes to 'auto'.
+ */
+const LAUNCH_METHODS = Object.freeze(['auto', 'command']);
 
 function normalizeLaunchMethod(value) {
   const method = String(value || 'auto').trim().toLowerCase();

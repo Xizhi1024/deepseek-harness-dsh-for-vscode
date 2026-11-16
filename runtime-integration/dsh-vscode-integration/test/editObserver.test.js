@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import test from 'node:test';
 
 import { createEditObserver } from '../lib/editObserver.js';
-import { BridgeGeneration } from '../lib/tools.js';
+import { BridgeNotifyConnection } from '../lib/bridgeNotify.js';
 
 const SNAPSHOT_MAX_BYTES = 1024 * 1024;
 
@@ -219,26 +219,38 @@ test('editObserver: dispose removes the listener', () => {
   assert.strictEqual(payloads.length, 0);
 });
 
-test('BridgeGeneration.notify writes an id-less JSON-RPC notification frame', () => {
+test('BridgeNotifyConnection.notify writes an id-less JSON-RPC notification frame once initialized', async () => {
   const written = [];
   const socket = { destroyed: false, write: (text) => written.push(text) };
-  const gen = new BridgeGeneration({ socket, timeoutMs: 1000 });
+  const gen = new BridgeNotifyConnection({ socket, timeoutMs: 1000 });
+  // initialize() resolves true when the server answers the handshake.
+  socket.write = (text) => { written.push(text); return true; };
+  const init = gen.initialize({ token: 't', protocolVersion: 3, clientInfo: { name: 'x', version: '0' } });
+  gen.handleData(JSON.stringify({ jsonrpc: '2.0', id: 1, result: { methods: [] } }) + '\n');
+  assert.strictEqual(await init, true);
+  const before = written.length;
   const sent = gen.notify('vscode/dshEditObserved', { tool: 'edit', path: '/a', sessionId: '', size: 1, truncated: false });
   assert.strictEqual(sent, true);
-  assert.strictEqual(written.length, 1);
-  const frame = JSON.parse(written[0]);
+  assert.strictEqual(written.length, before + 1);
+  const frame = JSON.parse(written[written.length - 1]);
   assert.strictEqual(frame.jsonrpc, '2.0');
   assert.strictEqual(frame.method, 'vscode/dshEditObserved');
   assert.strictEqual('id' in frame, false);
   assert.strictEqual(frame.params.tool, 'edit');
-  assert.ok(written[0].endsWith(String.fromCharCode(10)), 'frames are newline-delimited');
+  assert.ok(written[written.length - 1].endsWith(String.fromCharCode(10)), 'frames are newline-delimited');
 });
 
-test('BridgeGeneration.notify silently drops on a dead or destroyed socket', () => {
+test('BridgeNotifyConnection.notify drops frames before initialize, on rejection, and on a dead socket', async () => {
   const written = [];
-  const dead = new BridgeGeneration({ socket: { destroyed: true, write: (t) => written.push(t) }, timeoutMs: 1000 });
+  const uninit = new BridgeNotifyConnection({ socket: { destroyed: false, write: (t) => written.push(t) }, timeoutMs: 1000 });
+  assert.strictEqual(uninit.notify('vscode/dshEditObserved', { tool: 'edit' }), false);
+  const rejected = new BridgeNotifyConnection({ socket: { destroyed: false, write: (t) => written.push(t) }, timeoutMs: 1000 });
+  const init = rejected.initialize({ token: 't', protocolVersion: 3, clientInfo: {} });
+  rejected.handleData(JSON.stringify({ jsonrpc: '2.0', id: 1, error: { code: -32002, message: 'auth' } }) + '\n');
+  assert.strictEqual(await init, false);
+  assert.strictEqual(rejected.notify('vscode/dshEditObserved', { tool: 'edit' }), false);
+  const dead = new BridgeNotifyConnection({ socket: { destroyed: true, write: (t) => written.push(t) }, timeoutMs: 1000 });
+  dead.initialized = true;
   assert.strictEqual(dead.notify('vscode/dshEditObserved', { tool: 'edit' }), false);
-  const throwing = new BridgeGeneration({ socket: { destroyed: false, write: () => { throw new Error('EPIPE'); } }, timeoutMs: 1000 });
-  assert.strictEqual(throwing.notify('vscode/dshEditObserved', { tool: 'edit' }), false);
-  assert.strictEqual(written.length, 0);
+  assert.strictEqual(written.length, 1, 'only the rejected initialize frame was written');
 });

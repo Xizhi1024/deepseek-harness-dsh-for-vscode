@@ -5,6 +5,35 @@ All notable changes to this project are documented here, following [Keep a Chang
 
 ## [Unreleased]
 
+## [2.0.0] - IDE-core subtraction / IDE 核心减法
+
+### Changed / 变更
+
+- **只支持最新版运行时**：目标精确为 DSH `0.2.2-rc.1`（extension `2.0.0`，捆绑集成包 `0.12.0`，新增 `lib/adapters/dsh022rc1.js` 与 `lib/bridgeNotify.js`）。已对照本机安装的 0.2.2-rc.1 控制器表面逐一核对（session/workspace controller 全部方法与事件词汇无漂移）。`0.2.0-rc.x`、`0.1.2-rc.1` 有意不再支持。
+  The exact target is now DSH `0.2.2-rc.1` only; every controller surface the adapter consumes was verified against the locally installed runtime. Older versions are intentionally unsupported.
+- **本地解析取代下载管线**：`dsh.launch.method` 收敛为 `auto`（解析本地安装，回退 `dsh` CLI）与 `command`；`runtimeProvisioner/Archive/Downloader/Installer/Artifact/Resolver/shimResolver` 删除（shim 发现并入 `localRuntimeResolver`），`dsh.runtime.manifestUrl` 设置移除。
+  Local resolution replaces the download pipeline; the manifest provisioning setting is gone.
+- **CH1 桥收敛为通知通道**：集成侧 `tools.js`（代理桥工具）删除，`vscode/dshEditObserved` 走新的最小 `bridgeNotify.js`（connect+initialize+notify）；宿主 `protocol/ch1.js` 方法表冻结为 `vscode/editor/open`，`bridge/v3.js`、`ch1/notifier.js` 删除，编辑器链接的文档打开路径保留。
+  The CH1 bridge is now notification-only; the editor-link document-open request path is preserved.
+
+### Removed / 移除
+
+- VS Code 聊天参与者 `@dsh`、LM 模型路由（`languageModelChatProviders` 贡献点与 `dsh.lm.*`）、FIM Tab 补全（`dsh.fim.*` 与 **Set FIM API Key**）、MCP 接入（`mcp/` 与 `dsh.mcp.*`）、扩展导出 API（`exportsFace`/`callExportJournal`）、诊断与能力目录（`diagnose/`、`detection/`、`catalog/`、`capabilities`/`diagnose` 命令）、引导向导、`workspaceBinding` 旧版工作区绑定、全部 planning/evidence 文档与历史 VSIX。
+  Chat participant, LM routing, FIM, MCP, exports API, diagnostics/catalog/detection, onboarding, the legacy workspace binding, and all planning/evidence documents were cut.
+- 能力报告契约不再要求 `lmRoute`/`fim` 特性键（`additionalProperties: false`，必填集收敛为 6 项）。
+  The capability-report contract no longer requires the `lmRoute`/`fim` feature keys.
+
+### Kept / 保留
+
+- 侧栏 webview 前端映射（含多实例面板、会话新建/切换、主题跟随、状态栏、剪贴板桥）。
+- IDE 功能：加入会话系列命令、编辑器链接、Ctrl+K / Ctrl+I 内联编辑、Changes 审查树。
+- C1 看门狗 / 心跳、孤儿清扫、Restart-Clean、配置协调器等生命周期基础设施。
+
+### Validation / 验证
+
+- `check:w0` 门等价执行（本沙箱限制子进程管道，采用 `node --test --test-isolation=none` + 逐文件 `node --check` + 密钥扫描）：宿主 546 通过 / 1 跳过，集成包 129 通过。
+  Host suite 546 pass / 1 skip; integration suite 129 pass, under the sandbox-equivalent gates.
+
 ## [1.2.1] - Candidate / 候选，未发布
 
 ### Added / 新增

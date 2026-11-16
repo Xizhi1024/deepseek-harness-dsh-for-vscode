@@ -134,7 +134,7 @@ test('malformed dshEditObserved params are rejected without touching the sink', 
 test('unknown id-less notifications stay ignored and the connection stays usable', async (t) => {
   const observed = [];
   const server = await new VersionedBridgeServer({
-    handlers: { 'vscode/editor/getContext': async () => ({ ok: true }) },
+    handlers: { 'vscode/editor/open': async () => ({ opened: true }) },
     onDshEditObserved: (payload) => observed.push(payload),
   }).start();
   t.after(() => server.close());
@@ -145,8 +145,8 @@ test('unknown id-less notifications stay ignored and the connection stays usable
   assert.strictEqual(observed.length, 0);
   assert.strictEqual(peer.frames.length, 0);
   // the same socket still round-trips requests afterwards
-  peer.send({ jsonrpc: '2.0', id: 2, method: 'vscode/editor/getContext', params: {} });
-  assert.deepStrictEqual((await peer.next()).result, { ok: true });
+  peer.send({ jsonrpc: '2.0', id: 2, method: 'vscode/editor/open', params: {} });
+  assert.deepStrictEqual((await peer.next()).result, { opened: true });
 });
 
 test('a dshEditObserved REQUEST (with id) must not ride the notification branch', async (t) => {

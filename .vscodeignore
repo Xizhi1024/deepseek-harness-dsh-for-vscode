@@ -5,7 +5,6 @@
 # --- Repo helper files not needed in the published package ---
 # 发布用不到、也不该带出去的仓库辅助内容
 .github/**
-docs/**
 ci/**
 .agents/**
 Dockerfile.ci
@@ -25,12 +24,10 @@ dsh-instances.json
 # DSH tool-scratch dirs must never ship (accept-test, repair workspaces, ...)
 .dsh-*/**
 
-# Repo-internal planning/audit notes stay out of the VSIX
+# Repo-internal audit notes stay out of the VSIX
 # Architecture codemaps are repo documentation, never package payload
 **/codemap.md
 USABILITY-AUDIT.md
-PLAN-*.md
-HANDOFF-*.md
 VERSIONS.md
 # Local tool-scratch probes (never ship)
 dsh-write-probe.txt
@@ -40,12 +37,6 @@ thinking-effort-loaded.json
 # --- Internal orchestration notes stay in the repository, never in the VSIX ---
 # 内部编排/QA 笔记只留在仓库里，绝不进入发布包
 KNOWN_ISSUES.md
-planning/**
-**/planning/**
-# Verification evidence is repo audit material, never package payload
-evidence/**
-**/evidence/**
-docs/**
 **/*_IMPL_NOTES.md
 **/*_QA_FINDINGS.md
 **/*_CLEANUP_NOTES.md

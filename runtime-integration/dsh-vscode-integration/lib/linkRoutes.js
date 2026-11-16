@@ -32,7 +32,7 @@ function writeJson(response, status, payload) {
 }
 
 // Never let a throw escape a WebRoute handler: escapes travel through the
-// cordis context proxy and can escalate to a boot-level fatal (see lmRoute).
+// cordis context proxy and can escalate to a boot-level fatal.
 function respondWithError(response, status, code, error) {
   const message = error && error.message ? error.message : String(error);
   try {

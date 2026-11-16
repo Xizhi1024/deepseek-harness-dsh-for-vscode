@@ -15,9 +15,11 @@ const NPM_CMD_SHIM = '"%_prog%"  "%dp0%\\node_modules\\@deepseek-ai\\dsh\\lib\\b
 const fileStat = { isDirectory: () => false, isFile: () => true };
 
 test('normalizeLaunchMethod accepts only the documented values', () => {
-  assert.deepStrictEqual([...LAUNCH_METHODS], ['auto', 'managed', 'command']);
+  // Subtraction: the managed-provisioning method is gone; the installed
+  // package is resolved by 'auto' (localRuntimeResolver).
+  assert.deepStrictEqual([...LAUNCH_METHODS], ['auto', 'command']);
   assert.strictEqual(normalizeLaunchMethod('command'), 'command');
-  assert.strictEqual(normalizeLaunchMethod('MANAGED'), 'managed');
+  assert.strictEqual(normalizeLaunchMethod('MANAGED'), 'auto');
   assert.strictEqual(normalizeLaunchMethod('bogus'), 'auto');
   assert.strictEqual(normalizeLaunchMethod(''), 'auto');
 });

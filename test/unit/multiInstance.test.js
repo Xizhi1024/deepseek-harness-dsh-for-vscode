@@ -1,6 +1,7 @@
 'use strict';
 
 const assert = require('node:assert/strict');
+const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const test = require('node:test');
@@ -135,7 +136,6 @@ async function activate(fake, context, dependencies = {}) {
     async startTextDocumentBridge() { return { env: {}, async close() {} }; },
     async startVersionedBridge() { return { env: {}, async close() {} }; },
     createServerManager() { return managerStub(); },
-    async ensureManagedRuntime() { throw new Error('autoStart=false must not resolve the managed runtime'); },
     ...dependencies,
   });
 }
@@ -226,8 +226,10 @@ test('surviving panel and Retry use the newly bound URL after a shared runtime r
   let server = null;
   let launches = 0;
   let stops = 0;
+  const spawnEnv = {};
   const manager = {
-    cancelPending() {}, setResolvedRuntime() {},
+    cancelPending() {}, setResolvedRuntime() {}, setEmbedPatchPath() {},
+    setSpawnEnv(value) { Object.assign(spawnEnv, value); },
     hasOwnedChild() { return server !== null; },
     async stop() { stops++; server = null; },
     async ensureServer() {
@@ -238,7 +240,28 @@ test('surviving panel and Retry use the newly bound URL after a shared runtime r
       return server;
     },
   };
-  await activate(fake, context, { createServerManager: () => manager, ensureManagedRuntime: async () => ({ dshVersion: '0.1.2-rc.1' }) });
+  // Target-line fake: the real supervisor authenticates against this fetch
+  // mock (capabilities + workspace.ensure) exactly as production does.
+  t.mock.method(globalThis, 'fetch', async (url, init) => {
+    if (new URL(url).pathname === '/api/vscode/v1/capabilities') {
+      return Response.json({ protocolVersion: 1, runtimeInstanceId: spawnEnv.DSH_VSCODE_RUNTIME_INSTANCE_ID,
+        runtimeVersion: '0.2.2-rc.1',
+        integrationVersion: require('../../runtime-integration/dsh-vscode-integration/package.json').version,
+        adapterId: 'dsh-0.2.2-rc.1', reconnectMode: 'snapshot-reconcile',
+        features: Object.fromEntries(['workspaces', 'sessions', 'prompt', 'follow', 'cancelSession', 'toolObservation']
+          .map((name) => [name, { state: 'available' }])) });
+    }
+    const request = JSON.parse(init.body);
+    return Response.json({ protocolVersion: 1, requestId: request.requestId, ok: true,
+      value: { id: 'workspace-1', rootPath: request.params.rootPath, name: null } });
+  });
+  const packageRoot = path.join(context.globalStorageUri.fsPath, 'runtime');
+  fs.mkdirSync(packageRoot, { recursive: true });
+  fs.writeFileSync(path.join(packageRoot, 'package.json'), JSON.stringify({ name: '@deepseek-ai/dsh', version: '0.2.2-rc.1' }));
+  await activate(fake, context, { createServerManager: () => manager,
+    verifyNodeRuntime: async () => process.version,
+    ensureRuntime: async () => ({ executablePath: process.execPath,
+      entrypointArgs: [path.join(packageRoot, 'bin.js')], packageRoot, dshVersion: '0.2.2-rc.1' }) });
   const view = { webview: { html: '', onDidReceiveMessage() { return disposable(); } }, onDidDispose() { return disposable(); } };
   fake.registrations.webview.provider.resolveWebviewView(view);
   await waitFor(() => view.webview.html.includes('<iframe'));

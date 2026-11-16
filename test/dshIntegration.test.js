@@ -71,12 +71,12 @@ test('installDshIntegration skips bytes-identical files (no spurious HMR churn)'
   assert.strictEqual(second.skipped, INTEGRATION_FILES.length);
 
   // A real content change must still be written (and reload) as before.
-  const changed = path.join(extension, 'runtime-integration', 'dsh-vscode-integration', 'lib', 'tools.js');
+  const changed = path.join(extension, 'runtime-integration', 'dsh-vscode-integration', 'lib', 'editObserver.js');
   fs.writeFileSync(changed, 'changed-content');
   const third = installDshIntegration(home, extension);
   assert.strictEqual(third.copied, 1);
   assert.strictEqual(third.skipped, INTEGRATION_FILES.length - 1);
-  assert.strictEqual(fs.readFileSync(path.join(third.packageRoot, 'lib', 'tools.js'), 'utf8'), 'changed-content');
+  assert.strictEqual(fs.readFileSync(path.join(third.packageRoot, 'lib', 'editObserver.js'), 'utf8'), 'changed-content');
 });
 
 test('DSH integration rejects invalid profile names with CONFIG_PROFILE_INVALID', (t) => {

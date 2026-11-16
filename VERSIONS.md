@@ -8,17 +8,23 @@
 
 | 项 / Item | 值 / Value |
 |---|---|
-| 扩展版本 / Extension | `1.2.1` candidate，未完成发布验收、未市场发布 |
-| 集成包 / Integration | `0.11.0` |
-| 目标 / Target | 精确 DSH `0.2.0-rc.1` 与 `0.2.0-rc.2`（每版本独立精确 adapter），自有认证 facade + 公共 controller adapter |
-| 旧版 / Legacy | 精确 DSH `0.1.2-rc.1`，独立 legacy REST 适配路径 |
-| 上游基线 / Upstream | `4878cdabd87d4041bdaff61d04c966883b9fd07a`（rc.1）；rc.2 为官方 npm 全局安装树逐包对比证据（evidence/dsh020rc2/） |
+| 扩展版本 / Extension | `2.0.0`（IDE 核心减法版） |
+| 集成包 / Integration | `0.12.0` |
+| 目标 / Target | 精确 DSH `0.2.2-rc.1`（单一精确 adapter），自有认证 facade + 公共 controller adapter；已对照本地安装运行时表面核验 |
+| 旧版 / Legacy | 无（`0.2.0-rc.x`、`0.1.2-rc.1` 已移除支持） |
 | Node 子进程 / Child | `^22.19.0 \|\| >=24.0.0`，验证实际选定可执行文件 |
-| Profile / Home | 目标后缀 `-dsh020rc1` / `-dsh020rc2`；同 home 的会话及凭据仍共享 |
+| Profile / Home | 目标后缀 `-dsh022rc1`；同 home 的会话及凭据仍共享 |
 | 未验证版本 / Unverified | 不启动受管集成；未验证外部实例仅 browser-only，不调用会话写操作 |
-| 最终验收 / Evidence | rc.2 适配报告 [HANDOFF-1.2.1-DSH-0.2.0-rc.2.md](HANDOFF-1.2.1-DSH-0.2.0-rc.2.md)；安装态与 UI 验收仍在验证 |
+| 验证 / Evidence | check:w0 门等价执行：宿主 546 通过 / 1 跳过，集成包 129 通过；安装态 UI 验收未包含在本轮 |
 
 ## 轮次记录 / Rounds
+
+### Round 2026-11-17 · 2.0.0（IDE 核心减法）
+
+- 目标收敛到 DSH `0.2.2-rc.1` 单版本；本地解析取代下载管线；CH1 桥收敛为通知通道（`bridgeNotify.js`）。
+- 保留：侧栏前端映射、多实例面板、加入会话、编辑器链接、Ctrl+K/I、Changes 审查树、看门狗/生命周期设施。
+- 移除：聊天参与者、LM 路由、FIM、MCP、导出 API、诊断/目录/探测、引导、旧版绑定、全部规划/证据文档。
+- 集成包 `0.12.0`：适配表、身份表、契约枚举统一到 `dsh-0.2.2-rc.1`；能力契约必填特性收敛为 6 项。
 
 ### Round 2026-09-30 · 1.2.0 candidate
 

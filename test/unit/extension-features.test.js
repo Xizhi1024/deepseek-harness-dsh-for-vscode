@@ -138,10 +138,10 @@ test('dsh.features.statusbar-basic=false skips status bar creation while the res
     'dsh.restartServer',
     'dsh.stopServer',
     'dsh.addFileToThread',
-    'dsh.diagnose',
   ]) {
     assert.ok(fake.commands.has(command), command + ' must still be registered');
   }
+  assert.ok(!fake.commands.has('dsh.diagnose'), 'dsh.diagnose was cut with the diagnostics surface');
 
   await deactivate();
 });
@@ -198,7 +198,7 @@ test('A1/U1: the status bar indicator is a clickable sidebar toggle', async () =
   await deactivate();
 });
 
-test('A2/U2: injection-class setting changes prompt "Restart now?" and restart on confirm', async () => {
+test('subtraction: settings changes never prompt for a restart (prompt surface was cut)', async () => {
   const fake = createFakeVscode();
   let configHandler = null;
   fake.api.workspace.onDidChangeConfiguration = (handler) => {
@@ -222,46 +222,26 @@ test('A2/U2: injection-class setting changes prompt "Restart now?" and restart o
     async startTextDocumentBridge() { return { env: {}, async close() {} }; },
     async startVersionedBridge() { return { env: {}, async close() {} }; },
     createServerManager() { return managerStub(); },
-    async ensureManagedRuntime() { throw new Error('autoStart=false must not resolve the managed runtime'); },
   });
   assert.ok(configHandler, 'the configuration-change handler must be registered');
 
-  // A burst of injection-class changes coalesces into ONE prompt.
+  // The cut injection-class keys no longer exist; any stray change event must
+  // fall through to the reconciler path without ever prompting.
   configHandler({ affectsConfiguration: (key) => key === 'dsh.fim.baseUrl' });
-  configHandler({ affectsConfiguration: (key) => key === 'dsh.fim.model' });
-  await new Promise((resolve) => setTimeout(resolve, 450));
-  assert.strictEqual(prompts.length, 1, 'burst changes coalesce into one restart prompt');
-  assert.match(prompts[0].message, /Restart now\?/);
-  assert.ok(prompts[0].choices.includes('Restart now'));
-  assert.ok(executed.includes('dsh.restartServer'), 'confirming restarts the DSH service');
-
-  // Unrelated keys never prompt.
-  prompts.length = 0;
-  executed.length = 0;
+  configHandler({ affectsConfiguration: (key) => key === 'dsh.bridge.terminal' });
   configHandler({ affectsConfiguration: () => false });
   await new Promise((resolve) => setTimeout(resolve, 450));
-  assert.strictEqual(prompts.length, 0, 'unrelated settings changes do not prompt');
+  assert.strictEqual(prompts.length, 0, 'no restart prompt may ever appear after the subtraction');
+  assert.ok(!executed.includes('dsh.restartServer'), 'no implicit restart may be triggered by a prompt');
 
   await deactivate();
 });
 
-test('A4/U5: successful legacy new/switch session commands reveal the sidebar', async (t) => {
+test('session commands fail closed on an adopted external runtime without a verified handshake', async (t) => {
   const http = require('node:http');
-  const sessions = [{ sessionId: 'sess-a', updatedAt: 1 }];
   const apiServer = http.createServer((req, res) => {
-    let body = '';
-    req.on('data', (chunk) => { body += chunk; });
-    req.on('end', () => {
-      res.setHeader('content-type', 'application/json');
-      if (req.url === '/api/session.list') {
-        res.end(JSON.stringify({ result: { ok: true, value: { items: sessions } } }));
-      } else if (req.url === '/api/session.create') {
-        res.end(JSON.stringify({ result: { ok: true, value: { sessionId: 'sess-new' } } }));
-      } else {
-        res.statusCode = 404;
-        res.end('{}');
-      }
-    });
+    res.statusCode = 404;
+    res.end('{}');
   });
   await new Promise((resolve) => apiServer.listen(0, '127.0.0.1', resolve));
   t.after(() => apiServer.close());
@@ -270,29 +250,15 @@ test('A4/U5: successful legacy new/switch session commands reveal the sidebar', 
   const fake = createFakeVscode({ port });
   const executed = [];
   fake.api.commands.executeCommand = async (id) => { executed.push(id); };
-  fake.api.window.showInformationMessage = async () => {};
-  // Interactive session QuickPick: auto-accept the first row.
-  fake.api.window.createQuickPick = () => {
-    const picker = {
-      items: [],
-      selectedItems: [],
-      canPickMany: false,
-      placeholder: '',
-      onDidAccept(fn) { picker._accept = fn; },
-      onDidHide(fn) { picker._hide = fn; },
-      show() {
-        picker.selectedItems = picker.items.slice(0, 1);
-        setImmediate(() => picker._accept());
-      },
-      dispose() {},
-    };
-    return picker;
-  };
-  // This fixture serves the verified legacy REST surface, not an unknown external runtime.
+  const errors = [];
+  fake.api.window.showErrorMessage = async (message) => { errors.push(message); };
+  // An adopted external instance (owned: false) has no verified integration
+  // handshake — the subtraction removed the legacy REST session path, so the
+  // session commands must fail closed instead of mutating it.
   const handle = { url: `http://127.0.0.1:${port}`, host: '127.0.0.1', port, pid: 4242, owned: false,
-    resolvedRuntime: { dshVersion: '0.1.2-rc.1' } };
+    resolvedRuntime: { dshVersion: '0.2.2-rc.1' } };
   const context = {
-    globalStorageUri: { fsPath: path.join(os.tmpdir(), `dsh-a4-session-reveal-${process.pid}`) },
+    globalStorageUri: { fsPath: path.join(os.tmpdir(), `dsh-a4-session-failclosed-${process.pid}`) },
     subscriptions: [],
   };
 
@@ -303,15 +269,16 @@ test('A4/U5: successful legacy new/switch session commands reveal the sidebar', 
     createServerManager() {
       return { ...managerStub(), async ensureServer() { return handle; } };
     },
-    async ensureManagedRuntime() { throw new Error('autoStart=false must not resolve the managed runtime'); },
   });
 
   await fake.commands.get('dsh.newSession')();
-  assert.ok(executed.includes('dsh.focusSidebar'), 'newSession reveals the sidebar on success');
+  assert.ok(errors.length > 0, 'newSession surfaces an error on an unverified external runtime');
+  assert.ok(!executed.includes('dsh.focusSidebar'), 'a failed newSession must not reveal the sidebar');
 
-  executed.length = 0;
+  errors.length = 0;
   await fake.commands.get('dsh.switchSession')();
-  assert.ok(executed.includes('dsh.focusSidebar'), 'switchSession reveals the sidebar on success');
+  assert.ok(errors.length > 0, 'switchSession surfaces an error on an unverified external runtime');
+  assert.ok(!executed.includes('dsh.focusSidebar'), 'a failed switchSession must not reveal the sidebar');
 
   await deactivate();
 });
@@ -328,12 +295,6 @@ test('FEATURE_CATALOG carries the frozen R25 layers', () => {
     'theme-follow': 'L1',
     'changes-review': 'L2',
     'ctrl-k': 'L2',
-    'lm-route': 'L2',
-    'mcp-consume': 'L2',
-    'call-export': 'L2',
     'ctrl-i': 'L2',
-    'exports': 'L2',
-    'chat-participant': 'L2',
-    'tab-completion': 'L2',
   });
 });
