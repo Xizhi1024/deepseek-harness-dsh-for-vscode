@@ -5,6 +5,11 @@ All notable changes to this project are documented here, following [Keep a Chang
 
 ## [Unreleased]
 
+### Changed / 变更
+
+- **辅助侧边栏标签缩短为 DSH**：`dsh.view.title`（侧栏容器标签）与 `dsh.view.name`（视图标题）由 "DeepSeek Harness (DSH)" 改为 "DSH"。同时安装 Claude Code、Codex 等多个 harness 时，辅助侧边栏宽度不足，长名称会被截断隐藏。扩展市场显示名 `dsh.displayName` 保持不变。
+  The auxiliary sidebar label is now "DSH": `dsh.view.title` and `dsh.view.name` dropped the "DeepSeek Harness (DSH)" prefix so the tab stays readable when several harness extensions share the narrow secondary sidebar. The marketplace `displayName` is unchanged.
+
 ## [2.0.0] - IDE-core subtraction / IDE 核心减法
 
 ### Changed / 变更
