@@ -17,6 +17,9 @@ PROMO.md
 .vscode-test/**
 .playwright-cli/**
 test/**
+# The integration package ships its sources only; its node:test suite stays out
+# (the root `test/**` pattern above does not reach nested directories).
+runtime-integration/**/test/**
 scripts/**
 smoke*.js
 dsh-instances.json

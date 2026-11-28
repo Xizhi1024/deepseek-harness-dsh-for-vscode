@@ -37,7 +37,9 @@ const forbidden = [
   /^docs\//i,
   /^\.tmp-/i,
   /^scripts\//i,
-  /^test\//i,
+  // Any test directory, root or nested (the integration package's suite must
+  // never ship either).
+  /(?:^|\/)test\//i,
   /(?:^|\/)node_modules\//i,
   /(?:^|\/)\.env(?:\.|$)/i,
   /(?:^|\/)(?:credentials?|secrets?)(?:\.|\/|$)/i,
@@ -123,12 +125,13 @@ const walk = (dir) => {
       walk(full);
       continue;
     }
-    // Mirror .vscodeignore: **/*.log and **/codemap.md never ship (the only
-    // global excludes that reach the integration tree; root-anchored test/**
-    // does not).
+    // Mirror .vscodeignore: **/*.log, **/codemap.md and the package's own
+    // test/ suite (runtime-integration/**/test/**) never ship.
     if (item.name.endsWith('.log')) continue;
     if (item.name === 'codemap.md') continue;
-    treeIntegration.push(path.relative(process.cwd(), full).split(path.sep).join('/'));
+    const relative = path.relative(process.cwd(), full).split(path.sep).join('/');
+    if (/(?:^|\/)test\//.test(relative)) continue;
+    treeIntegration.push(relative);
   }
 };
 walk(path.join(process.cwd(), integrationRoot));
