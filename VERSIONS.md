@@ -19,6 +19,13 @@
 
 ## 轮次记录 / Rounds
 
+### Round 2026-11-28 · Unreleased（超长粘贴转附件 + 侧栏标签缩短）
+
+- 版本号未动（扩展 `2.0.0` / 集成包 `0.12.0`，未发版）。集成文件按内容同步（`dshIntegration.js` 的 `contentEquals`），改动随下次激活进入 profile；浏览器侧需 Reload Window。
+- 侧栏标签：`2dd8078` 已把 `dsh.view.title`/`dsh.view.name` 缩短为 "DSH"；本机安装态 2.0.0 构建于 11/21，早于该提交，需重装本轮重打的 VSIX 并重载窗口。
+- 超长粘贴：已知问题取证（上游 0.2.2-rc.1 composer 的 `pasteText → DraftEditorRuntime.paste → selection.insertText` 单事务无上限，单 TextNode + `pre-wrap/overflow-wrap:anywhere` 排版，每次提交全量重投影并同步持久化草稿到 localStorage；见 CHANGELOG Known issues）。处置：集成包 `client.js` 捕获阶段 `paste` 守卫——`text/plain` 超 256 KB 且隐藏文件输入可用时，拦下原生粘贴并派发只含单个 `text/plain` File 的合成 `paste`，走上游 `intakeFiles → ctx.fileUpload.upload`（Worker 流式上传、staged receipt）；其余一律 fail-open；macOS `execCommand('paste')` 回退同路径。纯函数经 `__largePaste` 导出。
+- **验证**：check:w0 门等价执行（沙箱禁止命名管道：lint 等价 117 文件 0 失败；密钥门通过；打包门改为直接解析 VSIX）。宿主单测 `--test-isolation=none` 431：430 通过 / 1 跳过；集成包 129 通过（含新增 `test/largePasteAttachment.test.js` 12 例）。VSIX 73 文件无禁入项（打包门改为直接解析 VSIX 复核），包内 nls 标签为 "DSH"。**打包修正**：`.vscodeignore` 的 `test/**` 只匹配根目录，集成包自己的 `test/`（8 个用例文件）一直随 VSIX 发布，打包门的 `^test/` 也只锚定根路径并在“打包树==工作树"校验里如实镜像了这一泄漏；本轮加入 `runtime-integration/**/test/**`，门禁改为 `(?:^|/)test/`，VSIX 由 81 文件降为 73（扣除 8 个旧测试与 1 个新测试）。安装态验收：待用户安装 + Reload Window。
+
 ### Round 2026-11-17 · 2.0.0（IDE 核心减法）
 
 - 目标收敛到 DSH `0.2.2-rc.1` 单版本；本地解析取代下载管线；CH1 桥收敛为通知通道（`bridgeNotify.js`）。
