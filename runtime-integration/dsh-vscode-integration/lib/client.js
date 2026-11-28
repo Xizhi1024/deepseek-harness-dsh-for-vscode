@@ -375,6 +375,101 @@ window.__ModuleLoader__.load({
       return () => document.removeEventListener('keydown', onKeyDown, true);
     }
 
+    // R26: oversized plain-text pastes become file attachments instead of
+    // editor text. The upstream composer hands the whole clipboard text to
+    // Lexical in ONE editor update with no size cap (pasteText →
+    // DraftEditorRuntime.paste → selection.insertText); a multi-megabyte paste
+    // lands in a single TextNode that Blink must line-break character by
+    // character (white-space:pre-wrap; overflow-wrap:anywhere), and every later
+    // keystroke re-projects the whole document, synchronously persists the full
+    // draft to localStorage and re-renders the composer with it. The sidebar
+    // freezes and the webview renderer can run out of memory (CHANGELOG
+    // "Known issues", 2026-11-28). The composer's own PASTE handler already
+    // routes clipboard *files* through its intake: a streamed upload in a
+    // dedicated Worker with progress, bound to the draft, and cited by a staged
+    // receipt in the next prompt. This guard turns an oversized plain-text
+    // paste into exactly that — one synthetic paste carrying a single
+    // text/plain File — so the bulk travels out of band and the draft only
+    // references it. Below the threshold nothing changes. Every failure to
+    // synthesize leaves the native paste untouched: fail open, never lose a
+    // paste.
+    const LARGE_PASTE_BYTES = 256 * 1024;
+
+    function isLargePasteText(text) {
+      if (typeof text !== 'string' || text.length === 0) return false;
+      // UTF-8 bytes are never below the UTF-16 length and never above 3x it:
+      // both sides of the threshold are decided without encoding; only the
+      // band in between pays for the exact count.
+      if (text.length * 3 <= LARGE_PASTE_BYTES) return false;
+      if (text.length > LARGE_PASTE_BYTES) return true;
+      return new TextEncoder().encode(text).length > LARGE_PASTE_BYTES;
+    }
+
+    function pastedTextFileName(date) {
+      const pad = (value) => String(value).padStart(2, '0');
+      return `pasted-${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`
+        + `_${pad(date.getHours())}-${pad(date.getMinutes())}-${pad(date.getSeconds())}.txt`;
+    }
+
+    // The composer accepts file intake only while its hidden file input is
+    // enabled: upstream disables it when uploads are denied, the input is
+    // locked or busy, or the surface is a subagent (whose intake drops
+    // non-image files). Converting otherwise would hand the text to an intake
+    // that silently discards it.
+    function fileIntakeAccepted(card) {
+      if (!card || typeof card.querySelector !== 'function') return false;
+      const input = card.querySelector('input[type="file"]');
+      return Boolean(input) && input.disabled === false;
+    }
+
+    function offerLargePasteAsFile(el, text) {
+      if (!el || typeof el.dispatchEvent !== 'function' || !isLargePasteText(text)) return false;
+      let card;
+      try { card = el.closest('[data-composer-card]'); } catch { /* detached node */ }
+      if (!fileIntakeAccepted(card)) return false;
+      let synthetic;
+      try {
+        const file = new File([text], pastedTextFileName(new Date()), { type: 'text/plain' });
+        const transfer = new DataTransfer();
+        transfer.items.add(file);
+        const item = transfer.items[0];
+        if (!item || item.kind !== 'file' || item.getAsFile() !== file) return false;
+        synthetic = new ClipboardEvent('paste', { clipboardData: transfer, bubbles: true, cancelable: true });
+        // Some engines ignore clipboardData in the init dict; a replacement
+        // the composer cannot read would swallow the paste.
+        const carried = synthetic.clipboardData;
+        if (!carried || !carried.items || carried.items.length !== 1 || carried.items[0].kind !== 'file') return false;
+      } catch { return false; }
+      el.dispatchEvent(synthetic);
+      return true;
+    }
+
+    function installComposerLargePasteGuard() {
+      if (typeof document === 'undefined' || typeof document.addEventListener !== 'function') return () => {};
+      if (typeof ClipboardEvent !== 'function' || typeof DataTransfer !== 'function' || typeof File !== 'function') return () => {};
+      const onPaste = (event) => {
+        // Only real user pastes are arbitrated; the synthetic replacement
+        // (isTrusted false) must reach the composer's own PASTE command.
+        if (event.isTrusted !== true || event.defaultPrevented) return;
+        const el = composerEditorOf(event.target);
+        if (!el || el !== document.activeElement || el.disabled || el.readOnly) return;
+        const data = event.clipboardData;
+        if (!data || typeof data.getData !== 'function') return;
+        // A clipboard that already carries files keeps upstream's own intake.
+        const items = data.items || [];
+        for (let index = 0; index < items.length; index += 1) if (items[index].kind === 'file') return;
+        const text = data.getData('text/plain');
+        if (!isLargePasteText(text)) return;
+        // Build and dispatch the replacement first: when it cannot be built
+        // the native paste proceeds unchanged.
+        if (!offerLargePasteAsFile(el, text)) return;
+        event.preventDefault();
+        event.stopImmediatePropagation();
+      };
+      document.addEventListener('paste', onPaste, true);
+      return () => document.removeEventListener('paste', onPaste, true);
+    }
+
     // R15: execCommand fallback. When the embedded page runs
     // document.execCommand('copy'/'cut') and the browser denies it, forward the
     // selection through the clipboard bridge; when execCommand('paste') is
@@ -411,7 +506,10 @@ window.__ModuleLoader__.load({
         if (command === 'paste') {
           request('clipboard/readText', {}).then((data) => {
             const text = data && typeof data.text === 'string' ? data.text : '';
-            if (text) native('insertText', false, text);
+            if (!text) return;
+            // An oversized read takes the attachment route a native paste would.
+            if (offerLargePasteAsFile(composerEditorOf(document.activeElement), text)) return;
+            native('insertText', false, text);
           }).catch(() => {});
           return true;
         }
@@ -795,6 +893,7 @@ window.__ModuleLoader__.load({
         const restoreExecFallback = installExecCommandFallback();
         const restoreMacShortcutBridge = installMacShortcutBridge();
         const stopCtrlEnterNewline = installComposerCtrlEnterNewline();
+        const stopLargePasteGuard = installComposerLargePasteGuard();
         // Target DSH provides native file mentions. Never mutate its framework
         // owned search/composer/message DOM via the legacy linkify observer.
         const stopReplyLinkify = isTarget ? () => {} : installReplyLinkify();
@@ -810,6 +909,7 @@ window.__ModuleLoader__.load({
           restoreExecFallback();
           restoreMacShortcutBridge();
           stopCtrlEnterNewline();
+          stopLargePasteGuard();
           stopReplyLinkify();
           document.removeEventListener('click', onClick, true);
           window.removeEventListener('message', listener);
@@ -839,6 +939,13 @@ window.__ModuleLoader__.load({
       parseFileUrlTarget,
       parseWorkspacePathTarget,
       splitLineSuffix,
+    };
+    // Pure large-paste helpers exposed for unit tests (no DOM involved).
+    module.exports.__largePaste = {
+      LARGE_PASTE_BYTES,
+      isLargePasteText,
+      pastedTextFileName,
+      fileIntakeAccepted,
     };
     return module.exports;
   },
