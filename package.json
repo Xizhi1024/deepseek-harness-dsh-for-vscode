@@ -42,6 +42,7 @@
     "test:package": "node scripts/check-package-contents.js",
     "test:secrets": "node scripts/check-secrets.js",
     "test:extension-host": "node test/extension-host/run.js",
+    "test:e2e:paste": "node test/e2e/largePaste.e2e.js",
     "check:w0": "npm run lint && npm run test:unit && npm run test:package && npm run test:secrets"
   },
   "l10n": "./l10n",
