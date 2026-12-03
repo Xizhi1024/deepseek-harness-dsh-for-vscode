@@ -2,7 +2,7 @@
 
 ## Scope and status
 
-Plain CommonJS extension host, zero npm dependencies, VS Code desktop ≥ 1.106. Extension **2.0.0** (the IDE-core subtraction) bundles **dsh-vscode-integration 0.12.0**. Runtime selection is exact and single-version: target DSH `0.2.2-rc.1` only (descriptor table in `src/runtime/compatibility.js`); `0.2.0-rc.x` and the legacy `0.1.2-rc.1` line are intentionally unsupported. The product is exactly three things: the DSH web frontend mapped into the VS Code sidebar, the locally resolved latest runtime underneath it, and a small IDE feature set (add-to-thread, editor links, Ctrl+K/I inline edit, changes review).
+Plain CommonJS extension host, zero npm dependencies, VS Code desktop ≥ 1.106. Extension **2.0.1** bundles **dsh-vscode-integration 0.12.0**. Runtime selection is exact and single-version: target DSH `0.2.2-rc.1` only (descriptor table in `src/runtime/compatibility.js`); `0.2.0-rc.x` and the legacy `0.1.2-rc.1` line are intentionally unsupported. The product is exactly three things: the DSH web frontend mapped into the VS Code sidebar, the locally resolved latest runtime underneath it, and a small IDE feature set (add-to-thread, editor links, Ctrl+K/I inline edit, changes review).
 
 ## Entry points
 

@@ -7,9 +7,8 @@
 // down). The guard converts an oversized plain-text paste into the composer's
 // own file intake — one synthetic paste carrying a single text/plain File —
 // so the bulk travels out of band as a streamed upload and the draft only
-// references it. Everything below the threshold, every clipboard that already
-// carries files, and every surface whose intake would discard the file keeps
-// the native paste untouched (fail open, never lose a paste).
+// references it. Small pastes and clipboards with native files pass through.
+// An oversized text paste that cannot be attached is blocked with a notice.
 
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -74,7 +73,7 @@ function loadClient(shim, globals = {}) {
  * Fake composer: the Lexical contenteditable inside its card, plus the hidden
  * file input upstream disables whenever file intake would silently drop files.
  */
-function createComposer({ fileInput = { disabled: false } } = {}) {
+function createComposer({ fileInput, acceptsSyntheticPaste }) {
   const card = { querySelector: (selector) => (selector === 'input[type="file"]' ? fileInput : null) };
   const editor = {
     tagName: 'DIV',
@@ -88,20 +87,31 @@ function createComposer({ fileInput = { disabled: false } } = {}) {
       if (selector === '[data-composer-card]') return card;
       return selector.includes('data-composer-input') || selector.includes('contenteditable') ? this : null;
     },
-    dispatchEvent(event) { this.dispatched.push(event); },
+    dispatchEvent(event) {
+      this.dispatched.push(event);
+      if (acceptsSyntheticPaste) event.preventDefault();
+      return !event.defaultPrevented;
+    },
   };
   return { editor, card, fileInput };
 }
 
-function createShim({ fileInput = { disabled: false }, execInsertSucceeds = false } = {}) {
-  const composer = createComposer({ fileInput });
+function createShim({ fileInput = { disabled: false }, execInsertSucceeds = false, acceptsSyntheticPaste = true } = {}) {
+  const composer = createComposer({ fileInput, acceptsSyntheticPaste });
   const execCalls = [];
   const pasteListeners = [];
   const keyListeners = [];
   const messageListeners = [];
   const bridgePosts = [];
+  const notices = new Set();
   const document = {
     activeElement: composer.editor,
+    documentElement: { lang: 'en' },
+    body: { appendChild: (notice) => notices.add(notice) },
+    createElement: () => {
+      const notice = { style: {}, setAttribute() {}, remove: () => notices.delete(notice) };
+      return notice;
+    },
     addEventListener(type, listener, capture) {
       if (type === 'paste' && capture) pasteListeners.push(listener);
       if (type === 'keydown' && capture) keyListeners.push(listener);
@@ -134,7 +144,7 @@ function createShim({ fileInput = { disabled: false }, execInsertSucceeds = fals
     },
   };
   return {
-    window, document, execCalls, pasteListeners, keyListeners, messageListeners, bridgePosts, composer,
+    window, document, execCalls, pasteListeners, keyListeners, messageListeners, bridgePosts, composer, notices,
     navigator: { platform: 'Win32' },
   };
 }
@@ -242,15 +252,28 @@ test('a clipboard that already carries files keeps upstream intake', () => {
   cleanup();
 });
 
-test('surfaces whose file intake would drop the file keep the native paste', () => {
+test('disabled or missing file intake blocks oversized text with a clipboard notice', () => {
   for (const fileInput of [{ disabled: true }, null]) {
     const shim = createShim({ fileInput });
     const { cleanup } = applyClient(shim);
     const event = dispatchPaste(shim, trustedPaste(shim, { text: LARGE }));
-    assert.strictEqual(event.defaultPrevented, false, 'locked/denied/subagent intake must not swallow the paste');
+    assert.strictEqual(event.defaultPrevented, true);
+    assert.strictEqual(event.stopped, true, 'the oversized text must not reach the editor');
     assert.strictEqual(shim.composer.editor.dispatched.length, 0);
+    assert.match([...shim.notices][0].textContent, /still on the clipboard/);
     cleanup();
+    assert.strictEqual(shim.notices.size, 0);
   }
+});
+
+test('an unhandled synthetic attachment blocks the raw paste and shows the notice', () => {
+  const shim = createShim({ acceptsSyntheticPaste: false });
+  const { cleanup } = applyClient(shim);
+  const event = dispatchPaste(shim, trustedPaste(shim, { text: LARGE }));
+  assert.strictEqual(event.defaultPrevented, true);
+  assert.strictEqual(shim.composer.editor.dispatched.length, 1);
+  assert.strictEqual(shim.notices.size, 1);
+  cleanup();
 });
 
 test('the synthetic replacement passes through the guard untouched', () => {
@@ -286,14 +309,15 @@ test('unfocused, disabled and read-only composers are skipped', () => {
   cleanup();
 });
 
-test('engines without ClipboardEvent/DataTransfer/File synthesis install no guard (fail open)', () => {
+test('unavailable attachment constructors still block oversized text', () => {
   for (const missing of ['ClipboardEvent', 'DataTransfer', 'File']) {
     const shim = createShim();
     const globals = { ...browserGlobals, [missing]: undefined };
     const { cleanup } = applyClient(shim, globals);
-    assert.strictEqual(shim.pasteListeners.length, 0, missing + ' missing: nothing to arbitrate with');
     const event = dispatchPaste(shim, trustedPaste(shim, { text: LARGE }));
-    assert.strictEqual(event.defaultPrevented, false);
+    assert.strictEqual(event.defaultPrevented, true, missing + ' missing: stop the unsafe paste');
+    assert.strictEqual(shim.composer.editor.dispatched.length, 0);
+    assert.strictEqual(shim.notices.size, 1);
     cleanup();
   }
 });
@@ -341,5 +365,39 @@ test('execCommand paste fallback still inserts small bridged reads as text', asy
   assert.strictEqual(inserts.length, 1);
   assert.strictEqual(inserts[0].value, SMALL);
   assert.strictEqual(shim.composer.editor.dispatched.length, 0);
+  cleanup();
+});
+
+test('execCommand paste fallback blocks oversized text when file intake is disabled', async () => {
+  const shim = createShim({ fileInput: { disabled: true }, execInsertSucceeds: true });
+  const { cleanup } = applyClient(shim);
+  ready(shim);
+  shim.document.execCommand('paste');
+  await new Promise((resolve) => setImmediate(resolve));
+  const posted = shim.bridgePosts[0];
+  for (const listener of shim.messageListeners) {
+    listener({ source: shim.window.parent, data: { type: 'dshBridgeResult', channel: posted.channel, version: posted.version, requestId: posted.requestId, ok: true, data: { text: LARGE } } });
+  }
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.strictEqual(shim.execCalls.filter((call) => call.command === 'insertText').length, 0);
+  assert.strictEqual(shim.composer.editor.dispatched.length, 0);
+  assert.strictEqual(shim.notices.size, 1);
+  cleanup();
+});
+
+test('execCommand paste fallback shows the notice when the host rejects the clipboard size', async () => {
+  const shim = createShim({ execInsertSucceeds: true });
+  const { cleanup } = applyClient(shim);
+  ready(shim);
+  shim.document.execCommand('paste');
+  await new Promise((resolve) => setImmediate(resolve));
+  const posted = shim.bridgePosts[0];
+  for (const listener of shim.messageListeners) {
+    listener({ source: shim.window.parent, data: { type: 'dshBridgeResult', channel: posted.channel, version: posted.version, requestId: posted.requestId, ok: true, data: { tooLarge: true } } });
+  }
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.strictEqual(shim.execCalls.filter((call) => call.command === 'insertText').length, 0);
+  assert.strictEqual(shim.composer.editor.dispatched.length, 0);
+  assert.match([...shim.notices][0].textContent, /still on the clipboard/);
   cleanup();
 });

@@ -61,13 +61,9 @@ async function handleInteractionRequest({ vscode, webview, message, openAttachme
       await vscode.env.clipboard.writeText(request.text);
     } else if (request.method === 'clipboard/readText') {
       const text = await vscode.env.clipboard.readText();
-      // Cap the paste payload at the same budget as writes; byte-approximate
-      // truncation keeps one bad clipboard from flooding the iframe.
-      let bounded = text;
-      while (bounded.length > 0 && Buffer.byteLength(bounded, 'utf8') > MAX_COPY_BYTES) {
-        bounded = bounded.slice(0, Math.floor(bounded.length / 2));
-      }
-      data = { text: bounded };
+      // Reject an oversized bridge payload as a whole. A partial clipboard
+      // would silently produce an incomplete text attachment or draft.
+      data = Buffer.byteLength(text, 'utf8') > MAX_COPY_BYTES ? { tooLarge: true } : { text };
     } else if (request.method === 'link/open') {
       await vscode.commands.executeCommand('simpleBrowser.show', request.url);
     } else {

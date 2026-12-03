@@ -62,6 +62,16 @@ test('interaction handler reads the clipboard and returns the payload', async ()
   assert.strictEqual(replies[0].ok, true);
   assert.deepStrictEqual(replies[0].data, { text: 'pasted' });
 });
+
+test('clipboard reads above the bridge limit report overflow without sending partial text', async () => {
+  const replies = [];
+  const text = '中'.repeat(349526);
+  const vscode = { env: { clipboard: { readText: async () => text } } };
+  const webview = { postMessage: async (message) => { replies.push(message); } };
+  await handleInteractionRequest({ vscode, webview, message: request('clipboard/readText', {}) });
+  assert.deepStrictEqual(replies[0].data, { tooLarge: true });
+});
+
 test('a failing clipboard read calls the optional onReadError hook before replying', async () => {
   const replies = [];
   const readErrors = [];

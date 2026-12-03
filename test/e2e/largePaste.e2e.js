@@ -25,7 +25,7 @@
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
-const { spawn } = require('node:child_process');
+const { spawn, execFileSync } = require('node:child_process');
 
 const ROOT = path.resolve(__dirname, '..', '..');
 // Same override as test/extension-host/run.js: any installed VS Code >= 1.106.
@@ -37,7 +37,7 @@ const PLAYWRIGHT_CORE = process.env.DSH_E2E_PLAYWRIGHT
 const DEBUG_PORT = 9400 + (process.pid % 500);
 const SMALL = 'small paste control line\n';
 const LARGE_MARKER = 'LARGE-PASTE-MARKER';
-const LARGE = Array.from({ length: 6000 }, (_, index) => index === 0 ? LARGE_MARKER : 'line ' + index + ' ' + 'x'.repeat(50)).join('\n');
+const LARGE = LARGE_MARKER + '\n' + '多行粘贴回归用例  '.repeat(4).concat('\n').repeat(25000);
 const STATE_DIR = path.join(ROOT, '.vscode-test', 'e2e-' + process.pid);
 const RESULT_PATH = path.join(STATE_DIR, 'driver-result.json');
 const HOST_ONLY_ENV_KEYS = ['ELECTRON_RUN_AS_NODE', 'VSCODE_CODE_CACHE_PATH', 'VSCODE_CRASH_REPORTER_PROCESS_TYPE',
@@ -242,20 +242,15 @@ async function cdpSnapshot(browser) {
   return { at, targets, pages };
 }
 
-async function grantClipboard(context, origin) {
-  try {
-    await context.grantPermissions(['clipboard-read', 'clipboard-write'], { origin });
-    return 'playwright';
-  } catch {
-    // CDP-connected contexts: fall back to the browser-level CDP permission grant.
-    const page = context.pages()[0];
-    const session = await context.newCDPSession(page);
-    await session.send('Browser.grantPermissions', {
-      origin,
-      permissions: [{ name: 'clipboardReadWrite' }, { name: 'clipboardSanitizedWrite' }],
-    });
-    return 'cdp';
-  }
+function writeClipboardFixture(text) {
+  // Use the OS clipboard. In the iframe navigator.clipboard is wrapped by
+  // the bridge, whose size limit makes it unsuitable for the large fixture.
+  const file = path.join(STATE_DIR, 'clipboard-fixture.txt');
+  fs.writeFileSync(file, text, 'utf8');
+  execFileSync('powershell.exe', [
+    '-NoProfile', '-NonInteractive', '-STA', '-Command',
+    '$ErrorActionPreference = "Stop"; Set-Clipboard -Value ([IO.File]::ReadAllText($env:DSH_E2E_CLIPBOARD_FIXTURE))',
+  ], { env: { ...process.env, DSH_E2E_CLIPBOARD_FIXTURE: file }, windowsHide: true, timeout: 10000 });
 }
 
 async function drive(browser, result) {
@@ -265,9 +260,10 @@ async function drive(browser, result) {
   browser.contexts().forEach((context) => context.pages().forEach((page) => {
     page.on('response', (response) => {
       const request = response.request();
-      const type = request.headers()['content-type'] || '';
-      if (request.method() === 'POST' && (type.startsWith('application/octet-stream') || /name=pasted-/.test(response.url()))) {
-        uploads.push({ url: response.url().replace(/dsh_bridge_nonce=[^&]+/, '…').slice(0, 160), status: response.status(), type });
+      const url = new URL(response.url());
+      const name = url.searchParams.get('name');
+      if (request.method() === 'POST' && url.pathname === '/api/session/uploadFileBinary' && name?.startsWith('pasted-')) {
+        uploads.push({ origin: url.origin, name, status: response.status(), type: request.headers()['content-type'] || '' });
       }
     });
   }));
@@ -276,7 +272,6 @@ async function drive(browser, result) {
   const { page, frame } = await findComposerFrame(browser, 210000, snapshots);
   steps.frameUrl = frame.url().replace(/dsh_bridge_nonce=[^&]+/, 'dsh_bridge_nonce=…');
   const origin = new URL(frame.url()).origin;
-  steps.permissionGrant = await grantClipboard(page.context(), origin);
   steps.overlays = await dismissOverlays(page, frame);
 
   // Bubble-phase recorder: what reaches the composer's own PASTE handler after
@@ -285,10 +280,14 @@ async function drive(browser, result) {
     window.__pasteLog = [];
     document.addEventListener('paste', (event) => {
       const data = event.clipboardData;
+      const files = Array.from(data?.items || []).filter((item) => item.kind === 'file').map((item) => {
+        const file = item.getAsFile();
+        return file && { name: file.name, size: file.size, type: file.type };
+      });
       window.__pasteLog.push({
         trusted: event.isTrusted,
         textLength: data ? (data.getData('text/plain') || '').length : 0,
-        fileItems: data ? Array.from(data.items || []).filter((item) => item.kind === 'file').length : 0,
+        files,
         prevented: event.defaultPrevented,
       });
     }, false);
@@ -301,7 +300,6 @@ async function drive(browser, result) {
     await cdp.send('Input.dispatchKeyEvent', { type: 'keyDown', ...key, commands: ['paste'] });
     await cdp.send('Input.dispatchKeyEvent', { type: 'keyUp', ...key });
   };
-  const clipboardLength = () => frame.evaluate(() => navigator.clipboard.readText().then((text) => text.length).catch(() => 'unreadable'));
   const editorHas = (text) => frame.waitForFunction(
     (needle) => (document.querySelector('[data-composer-input="true"]')?.textContent || '').includes(needle),
     text.trim(), { timeout: 15000 });
@@ -318,16 +316,19 @@ async function drive(browser, result) {
     }
   };
 
-  await frame.evaluate((text) => navigator.clipboard.writeText(text), SMALL);
-  steps.clipboardSmall = await clipboardLength();
+  writeClipboardFixture(SMALL);
   steps.smallFocus = await focusComposer(page, frame);
   steps.smallFocusState = await focusState(frame);
   steps.smallPasteRoute = await pasteAndLand(SMALL);
   steps.smallPasteInEditor = true;
   steps.pasteLogAfterSmall = await frame.evaluate(() => window.__pasteLog);
 
-  await frame.evaluate((text) => navigator.clipboard.writeText(text), LARGE);
-  steps.clipboardLarge = await clipboardLength();
+  // Windows can normalize LF to CRLF on native paste.
+  writeClipboardFixture(LARGE);
+  steps.clipboardLarge = {
+    lfBytes: Buffer.byteLength(LARGE),
+    crlfBytes: Buffer.byteLength(LARGE.replace(/\n/g, '\r\n')),
+  };
   steps.largeFocus = await focusComposer(page, frame);
   steps.largeFocusState = await focusState(frame);
   await paste();
@@ -336,23 +337,50 @@ async function drive(browser, result) {
     null, { timeout: 30000 });
   steps.fileCardSeen = true;
   steps.pasteLogAfterLarge = await frame.evaluate(() => window.__pasteLog);
+  const largeEvents = steps.pasteLogAfterLarge.slice(steps.pasteLogAfterSmall.length);
+  assert.strictEqual(largeEvents.length, 1, 'only the synthetic file paste should reach the composer');
+  const [filePaste] = largeEvents;
+  assert.strictEqual(filePaste.trusted, false);
+  assert.strictEqual(filePaste.prevented, true, 'the composer must accept the file paste');
+  assert.strictEqual(filePaste.textLength, 0);
+  assert.strictEqual(filePaste.files.length, 1);
+  const [file] = filePaste.files;
+  assert.match(file.name, /^pasted-.*\.txt$/);
+  assert.strictEqual(file.type, 'text/plain');
+  assert.ok([steps.clipboardLarge.lfBytes, steps.clipboardLarge.crlfBytes].includes(file.size),
+    'the attachment must contain the full UTF-8 clipboard text');
 
   const editorText = await frame.evaluate(() => document.querySelector('[data-composer-input="true"]')?.textContent || '');
   steps.editorTextAfterLargePaste = editorText.length;
   assert.ok(!editorText.includes(LARGE_MARKER), 'oversized paste must not reach the editor');
   assert.ok(editorText.includes(SMALL.trim()), 'the earlier small paste must survive untouched');
 
-  // Give the streamed upload time to finish; the card's text is the report.
-  const cardTexts = [];
+  // A file card can appear before upload succeeds. Match the response to
+  // the attachment we saw in this exact composer.
   const deadline = Date.now() + 60000;
+  const matchingUpload = () => uploads.find((entry) => entry.origin === origin && entry.name === file.name);
   while (Date.now() < deadline) {
-    cardTexts.push(await frame.evaluate(() => (document.querySelector('[data-composer-card]')?.textContent || '').replace(/\s+/g, ' ').slice(0, 300)));
-    if (uploads.some((entry) => entry.status === 200)) break;
-    await sleep(1000);
+    if (matchingUpload()) break;
+    await sleep(250);
   }
-  steps.cardText = cardTexts[cardTexts.length - 1];
+  steps.cardText = await frame.evaluate(() => (document.querySelector('[data-composer-card]')?.textContent || '').replace(/\s+/g, ' ').slice(0, 300));
   steps.uploads = uploads;
-  steps.uploadCompleted = uploads.some((entry) => entry.status === 200);
+  const upload = matchingUpload();
+  assert.ok(upload, 'the staged text attachment must reach uploadFileBinary');
+  assert.strictEqual(upload.status, 200, 'the staged text attachment must upload successfully');
+  assert.match(upload.type, /^application\/octet-stream\b/);
+  steps.uploadCompleted = true;
+
+  // Exercise the original freeze path when file intake is unavailable.
+  const input = frame.locator('[data-composer-card] input[type="file"]');
+  await input.evaluate((element) => { element.disabled = true; });
+  await paste();
+  await frame.locator('[data-dsh-vscode-paste-notice]').waitFor({ timeout: 5000 });
+  const afterBlocked = await frame.locator('[data-composer-input="true"]').textContent();
+  assert.strictEqual(afterBlocked, editorText, 'a blocked paste must leave the draft intact');
+  assert.strictEqual((await frame.evaluate(() => window.__pasteLog)).length, steps.pasteLogAfterLarge.length,
+    'a blocked oversized paste must not reach the composer');
+  steps.blockedWithIntakeDisabled = true;
   return steps;
 }
 

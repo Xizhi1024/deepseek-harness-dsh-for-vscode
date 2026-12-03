@@ -19,7 +19,7 @@ Text prompt queue/steer semantics and session cancellation are explicit. Non-tex
 
 | File | Responsibility |
 |---|---|
-| `lib/client.js` | Entry, embedded-mode gate, clipboard/link/theme behavior, composer keydown/paste guards (Ctrl/Cmd+Enter newline; oversized plain-text paste → one `text/plain` File through the composer's own intake, 256 KB threshold, fail-open) and the target session-bridge setup |
+| `lib/client.js` | Entry, embedded-mode gate, clipboard/link/theme behavior, composer keydown/paste guards (Ctrl/Cmd+Enter newline; oversized plain-text paste → one `text/plain` File through the composer's own intake, 256 KiB threshold, with a clipboard notice when intake is unavailable) and the target session-bridge setup |
 | `lib/client.dsh020.js` | Exact public DSH browser-service adapter (target-line shared; identity injected by the loader): observe/navigate target and capture/commit insertion into the main Conversation |
 | `lib/client.sessionBridge.js` | Versioned browser request handling, target publication, cancellation, ticket bounds and disposal |
 

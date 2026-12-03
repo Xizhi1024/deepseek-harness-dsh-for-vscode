@@ -390,9 +390,8 @@ window.__ModuleLoader__.load({
     // receipt in the next prompt. This guard turns an oversized plain-text
     // paste into exactly that — one synthetic paste carrying a single
     // text/plain File — so the bulk travels out of band and the draft only
-    // references it. Below the threshold nothing changes. Every failure to
-    // synthesize leaves the native paste untouched: fail open, never lose a
-    // paste.
+    // references it. If intake is unavailable, keep the text on the clipboard
+    // and explain why the paste was blocked. Inserting it would freeze the editor.
     const LARGE_PASTE_BYTES = 256 * 1024;
 
     function isLargePasteText(text) {
@@ -423,30 +422,33 @@ window.__ModuleLoader__.load({
     }
 
     function offerLargePasteAsFile(el, text) {
-      if (!el || typeof el.dispatchEvent !== 'function' || !isLargePasteText(text)) return false;
       let card;
       try { card = el.closest('[data-composer-card]'); } catch { /* detached node */ }
       if (!fileIntakeAccepted(card)) return false;
-      let synthetic;
       try {
         const file = new File([text], pastedTextFileName(new Date()), { type: 'text/plain' });
         const transfer = new DataTransfer();
         transfer.items.add(file);
         const item = transfer.items[0];
-        if (!item || item.kind !== 'file' || item.getAsFile() !== file) return false;
-        synthetic = new ClipboardEvent('paste', { clipboardData: transfer, bubbles: true, cancelable: true });
+        if (!item || item.kind !== 'file' || !item.getAsFile()) return false;
+        const synthetic = new ClipboardEvent('paste', { clipboardData: transfer, bubbles: true, cancelable: true });
         // Some engines ignore clipboardData in the init dict; a replacement
         // the composer cannot read would swallow the paste.
         const carried = synthetic.clipboardData;
         if (!carried || !carried.items || carried.items.length !== 1 || carried.items[0].kind !== 'file') return false;
+        // Lexical cancels the synthetic event after handing the file to intake.
+        return !el.dispatchEvent(synthetic);
       } catch { return false; }
-      el.dispatchEvent(synthetic);
+    }
+
+    function handleLargeComposerPaste(editor, text, warn) {
+      if (!editor || !isLargePasteText(text)) return false;
+      if (!offerLargePasteAsFile(editor, text)) warn();
       return true;
     }
 
-    function installComposerLargePasteGuard() {
+    function installComposerLargePasteGuard(warn) {
       if (typeof document === 'undefined' || typeof document.addEventListener !== 'function') return () => {};
-      if (typeof ClipboardEvent !== 'function' || typeof DataTransfer !== 'function' || typeof File !== 'function') return () => {};
       const onPaste = (event) => {
         // Only real user pastes are arbitrated; the synthetic replacement
         // (isTrusted false) must reach the composer's own PASTE command.
@@ -459,15 +461,42 @@ window.__ModuleLoader__.load({
         const items = data.items || [];
         for (let index = 0; index < items.length; index += 1) if (items[index].kind === 'file') return;
         const text = data.getData('text/plain');
-        if (!isLargePasteText(text)) return;
-        // Build and dispatch the replacement first: when it cannot be built
-        // the native paste proceeds unchanged.
-        if (!offerLargePasteAsFile(el, text)) return;
+        if (!handleLargeComposerPaste(el, text, warn)) return;
         event.preventDefault();
         event.stopImmediatePropagation();
       };
       document.addEventListener('paste', onPaste, true);
       return () => document.removeEventListener('paste', onPaste, true);
+    }
+
+    function createLargePasteNotice() {
+      let notice;
+      let timer;
+      const clear = () => {
+        clearTimeout(timer);
+        if (notice) notice.remove();
+        notice = undefined;
+      };
+      return {
+        clear,
+        show() {
+          if (!document.body) return;
+          clear();
+          notice = document.createElement('div');
+          notice.setAttribute('role', 'status');
+          notice.setAttribute('data-dsh-vscode-paste-notice', '');
+          Object.assign(notice.style, {
+            position: 'fixed', bottom: '1rem', left: '1rem', right: '1rem', zIndex: '10000',
+            padding: '0.75rem', border: '1px solid currentColor', borderRadius: '0.5rem',
+            background: 'Canvas', color: 'CanvasText', pointerEvents: 'none',
+          });
+          document.body.appendChild(notice);
+          notice.textContent = /^zh\b/i.test(document.documentElement.lang)
+            ? '文本超过 256 KiB，当前无法转为附件。内容仍在剪贴板，可分段粘贴。'
+            : 'Text exceeds 256 KiB and could not be attached. It is still on the clipboard. Paste it in smaller sections.';
+          timer = setTimeout(clear, 6000);
+        },
+      };
     }
 
     // R15: execCommand fallback. When the embedded page runs
@@ -488,7 +517,7 @@ window.__ModuleLoader__.load({
       return window.getSelection ? String(window.getSelection()) : '';
     }
 
-    function installExecCommandFallback() {
+    function installExecCommandFallback(warn) {
       if (typeof document.execCommand !== 'function') return () => {};
       const native = document.execCommand.bind(document);
       document.execCommand = function execCommandBridged(command, showUi, value) {
@@ -504,11 +533,16 @@ window.__ModuleLoader__.load({
           return result;
         }
         if (command === 'paste') {
+          const target = document.activeElement;
           request('clipboard/readText', {}).then((data) => {
+            if (target !== document.activeElement) return;
+            if (data?.tooLarge === true) {
+              warn();
+              return;
+            }
             const text = data && typeof data.text === 'string' ? data.text : '';
             if (!text) return;
-            // An oversized read takes the attachment route a native paste would.
-            if (offerLargePasteAsFile(composerEditorOf(document.activeElement), text)) return;
+            if (handleLargeComposerPaste(composerEditorOf(target), text, warn)) return;
             native('insertText', false, text);
           }).catch(() => {});
           return true;
@@ -890,10 +924,11 @@ window.__ModuleLoader__.load({
         window.addEventListener('message', listener);
         document.addEventListener('click', onClick, true);
         const restoreClipboard = installClipboardBridge();
-        const restoreExecFallback = installExecCommandFallback();
+        const largePasteNotice = createLargePasteNotice();
+        const restoreExecFallback = installExecCommandFallback(largePasteNotice.show);
         const restoreMacShortcutBridge = installMacShortcutBridge();
         const stopCtrlEnterNewline = installComposerCtrlEnterNewline();
-        const stopLargePasteGuard = installComposerLargePasteGuard();
+        const stopLargePasteGuard = installComposerLargePasteGuard(largePasteNotice.show);
         // Target DSH provides native file mentions. Never mutate its framework
         // owned search/composer/message DOM via the legacy linkify observer.
         const stopReplyLinkify = isTarget ? () => {} : installReplyLinkify();
@@ -910,6 +945,7 @@ window.__ModuleLoader__.load({
           restoreMacShortcutBridge();
           stopCtrlEnterNewline();
           stopLargePasteGuard();
+          largePasteNotice.clear();
           stopReplyLinkify();
           document.removeEventListener('click', onClick, true);
           window.removeEventListener('message', listener);

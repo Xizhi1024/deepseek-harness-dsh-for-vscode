@@ -3,12 +3,12 @@
 本文件遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/) 规范，版本号遵循 [Semantic Versioning](https://semver.org/lang/zh-CN/)。
 All notable changes to this project are documented here, following [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [2.0.1] - 2026-12-04
 
 ### Added / 新增
 
-- **超长文本粘贴转为附件流式上传（不再卡死编辑器）**：集成包 `client.js` 新增捕获阶段 `paste` 守卫：`text/plain` 超过 256 KB 且 composer 的隐藏文件输入可用时，拦下原生粘贴（`preventDefault` + `stopImmediatePropagation`），向 composer 根元素派发一个只含单个 `text/plain` File（`pasted-YYYY-MM-DD_HH-MM-SS.txt`）的合成 `paste`，交给上游自己的 `intakeFiles` → `ctx.fileUpload.upload`（独立 Worker 流式上传、带进度、随草稿撤销、提交时以 staged receipt 引用）——大包带外传输，草稿只留引用。阈值以下、剪贴板已含文件、文件 intake 不可用（上传被拒/锁定/子代理面）、引擎不支持合成等情况一律放行原生粘贴（fail-open，绝不丢粘贴）；macOS `execCommand('paste')` 回退路径同样接入。纯函数经 `__largePaste` 导出供单测。
-  Oversized plain-text pastes become file attachments instead of editor text: a capture-phase `paste` guard in the integration `client.js` claims a `text/plain` paste above 256 KB when the composer's hidden file input is enabled, and re-dispatches one synthetic paste carrying a single `text/plain` File to the composer's own intake (`ctx.fileUpload.upload`: streamed in a dedicated Worker with progress, bound to the draft, cited by a staged receipt). Everything else keeps the native paste (fail open, never lose a paste); the macOS `execCommand('paste')` fallback takes the same route.
+- **超长文本粘贴转为附件**：超过 256 KiB 的纯文本通过编辑器的文件入口流式上传为 .txt 附件。附件入口不可用或编辑器未接收合成粘贴时，侧栏拦住超长文本，提示用户从剪贴板分段粘贴。原生文件粘贴、阈值内的文本粘贴沿用原流程。macOS 剪贴板桥接对超过 1 MiB 的内容提示分段粘贴，保留完整剪贴板。
+  Plain-text pastes above 256 KiB stream into the composer as a .txt attachment. If intake is unavailable or the composer does not accept the synthetic paste, the sidebar keeps the draft intact and asks the user to paste the clipboard in smaller sections. Native file pastes and text within the limit keep their existing behavior. The macOS clipboard bridge asks for smaller sections above its 1 MiB limit and leaves the full text on the clipboard.
 
 ### Changed / 变更
 
