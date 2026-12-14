@@ -15,7 +15,7 @@
   "dsh.cfg.launch.method": "DSH 的启动方式。auto（默认）：先解析本机安装的官方包，失败则回退到 PATH 上的 dsh 命令。managed：仅使用本机安装的官方包。command：仅使用 PATH 上的 dsh 命令（见 dsh.launch.command）。",
   "dsh.cfg.launch.command": "dsh.launch.method 为 command（或 auto 回退）时使用的 dsh 命令。默认为从 PATH 解析的 dsh。",
   "dsh.cfg.extraArgs": "附加到每次扩展自管 dsh web 启动的额外 CLI 参数（如 [\"--patch\", \"C:\\overlay.yml\"]）。扩展自有的 --host/--port/--profile 参数始终在前。",
-  "dsh.cfg.runtime.version": "可选的精确 DSH runtime 版本锁定（当前为 0.2.2-rc.1）。留空时自动解析本机安装的官方包。",
+  "dsh.cfg.runtime.version": "可选的精确 DSH runtime 版本锁定（0.2.2 和 0.3.0 系列内）。留空时自动解析本机安装的官方包。",
   "dsh.cfg.features.clipboard-bridge": "DSH iframe 与 VS Code 剪贴板之间的内嵌复制/粘贴桥。",
   "dsh.cfg.features.thread-attachment": "将活动文件/选区/Problems 添加到 DSH 对话（添加对话命令与线程模块）。",
   "dsh.cfg.features.editor-links": "在本 VS Code 窗口打开 DSH Read… 与草稿附件链接（文本文档桥）。",

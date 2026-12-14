@@ -14,8 +14,8 @@
 // The in-host suite (./suite/index.js) opens the sidebar and asserts the
 // driver result; VS Code exits with the suite's exit code.
 //
-// Runtime: the extension accepts exactly DSH 0.2.2-rc.1. Install it once into
-// the workspace prefix this runner puts on PATH:
+// Runtime: install an exact supported DSH version into the prefix this
+// runner puts on PATH. DSH_E2E_RUNTIME_PREFIX can override the local prefix:
 //   node "C:\Program Files\nodejs\node_modules\npm\bin\npm-cli.js" install \
 //     --prefix .vscode-test/e2e-runtime --cache .vscode-test/npm-cache @deepseek-ai/dsh@0.2.2-rc.1
 // Playwright: DSH_E2E_PLAYWRIGHT may point at a playwright-core package;
@@ -26,12 +26,13 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const { spawn, execFileSync } = require('node:child_process');
+const { isTargetRuntimeVersion } = require('../../src/runtime/compatibility');
 
 const ROOT = path.resolve(__dirname, '..', '..');
 // Same override as test/extension-host/run.js: any installed VS Code >= 1.106.
 const CODE_EXE = process.env.VSCODE_TEST_EXECUTABLE
   || path.join(ROOT, '.vscode-test', 'vscode-win32-x64-archive-1.106.0', 'Code.exe');
-const RUNTIME_PREFIX = path.join(ROOT, '.vscode-test', 'e2e-runtime');
+const RUNTIME_PREFIX = process.env.DSH_E2E_RUNTIME_PREFIX || path.join(ROOT, '.vscode-test', 'e2e-runtime');
 const PLAYWRIGHT_CORE = process.env.DSH_E2E_PLAYWRIGHT
   || 'C:\\Users\\MSI\\AppData\\Roaming\\npm\\node_modules\\@playwright\\cli\\node_modules\\playwright-core';
 const DEBUG_PORT = 9400 + (process.pid % 500);
@@ -81,8 +82,9 @@ function prepareState() {
 
 function assertRuntimeInstalled() {
   const manifest = path.join(RUNTIME_PREFIX, 'node_modules', '@deepseek-ai', 'dsh', 'package.json');
-  assert.ok(fs.existsSync(manifest), 'DSH 0.2.2-rc.1 is not installed under .vscode-test/e2e-runtime (see the header)');
-  assert.strictEqual(JSON.parse(fs.readFileSync(manifest, 'utf8')).version, '0.2.2-rc.1', 'the extension only accepts 0.2.2-rc.1');
+  assert.ok(fs.existsSync(manifest), 'DSH is missing from ' + RUNTIME_PREFIX);
+  const { version } = JSON.parse(fs.readFileSync(manifest, 'utf8'));
+  assert.ok(isTargetRuntimeVersion(version), 'Unsupported DSH E2E runtime: ' + version);
 }
 
 function launchCode(env) {

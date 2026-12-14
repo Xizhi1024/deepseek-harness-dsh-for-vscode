@@ -377,7 +377,7 @@ test('crash after ready clears stale state and restart reconnects', async () => 
   await deactivate();
 });
 
-for (const version of [undefined, null, 'unknown', '0.3.0-rc.1']) {
+for (const version of [undefined, null, 'unknown', '0.4.0-rc.1']) {
   test(`autoStart rejects unverified version ${String(version)} before profile preparation or spawn`, async (t) => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-unverified-owned-'));
     t.after(async () => { await deactivate(); fs.rmSync(root, { recursive: true, force: true }); });
@@ -404,8 +404,8 @@ for (const version of [undefined, null, 'unknown', '0.3.0-rc.1']) {
     });
     const view = { webview: { html: '', onDidReceiveMessage() { return disposable(); } }, onDidDispose() { return disposable(); } };
     fake.registrations.webview.provider.resolveWebviewView(view);
-    await waitFor(() => view.webview.html.includes('resolved version is unverified'));
-    assert.ok(view.webview.html.includes(`(${version || 'unknown'})`), 'show the detected version in the failure page');
+    await waitFor(() => view.webview.html.includes('outside the 0.2.2 or 0.3.0 runtime line'));
+    assert.ok(view.webview.html.includes(`DSH ${version || 'unknown'} is outside`), 'show the detected version in the failure page');
     assert.ok(view.webview.html.includes('dsh.local.packageRoot'), 'show the runtime selection setting');
     assert.equal(ensureCalls, 0);
     assert.equal(resolvedAssignments, 0, 'the manager identity is not changed');
@@ -500,7 +500,7 @@ test(`repeated target connection preserves the existing iframe and surface epoch
   const liveInstanceId = spawnEnv.DSH_VSCODE_RUNTIME_INSTANCE_ID;
   resolvedVersion = null;
   receive({ type: 'retry' });
-  await waitFor(() => view.webview.html.includes('resolved version is unverified'));
+  await waitFor(() => view.webview.html.includes('outside the 0.2.2 or 0.3.0 runtime line'));
   assert.equal(ensureCalls, 1, 'an invalid selection cannot spawn a replacement');
   assert.equal(stopCalls, 0, 'an invalid selection cannot release the ready target child');
   assert.equal(spawnEnv.DSH_VSCODE_RUNTIME_INSTANCE_ID, liveInstanceId, 'the live lease retains its identity');

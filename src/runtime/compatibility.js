@@ -1,42 +1,27 @@
 'use strict';
 
 const { execFile } = require('node:child_process');
+const { adapterIdForRuntime } = require('../protocol/runtime');
 
-const TARGET_VERSION = '0.2.2-rc.1';
+const TARGET_LINE = '0.2.2 or 0.3.0';
 const NODE_RANGE = '^22.19.0 || >=24.0.0';
 
-/**
- * Exact version descriptors: one entry per runtime this extension has a
- * verified adapter for. `line` selects the launch path ('target' uses the
- * runtime supervisor and facade), `profileSuffix` separates the target
- * plugin copy, and `adapterId` is the identity pair half reported by
- * capabilities and the browser handshake. Unknown versions map to no
- * descriptor and are rejected. The subtraction keeps exactly one target:
- * DSH 0.2.2-rc.1; older versions are intentionally unsupported.
- */
-const RUNTIME_DESCRIPTORS = Object.freeze({
-  '0.2.2-rc.1': Object.freeze({ adapterId: 'dsh-0.2.2-rc.1', line: 'target', profileSuffix: '-dsh022rc1' }),
-});
-
-const TARGET_VERSIONS = Object.freeze(Object.entries(RUNTIME_DESCRIPTORS)
-  .filter(([, descriptor]) => descriptor.line === 'target').map(([version]) => version));
-const SUPPORTED_VERSIONS = Object.freeze(Object.keys(RUNTIME_DESCRIPTORS));
-const TARGET_ADAPTERS = Object.freeze(TARGET_VERSIONS.map((version) => RUNTIME_DESCRIPTORS[version].adapterId));
-
-/** Descriptor for one exact version, or null when the version has no adapter. */
+/** A separate profile and handshake identity per runtime in the target line. */
 function runtimeDescriptor(version) {
-  return Object.prototype.hasOwnProperty.call(RUNTIME_DESCRIPTORS, version) ? RUNTIME_DESCRIPTORS[version] : null;
+  const adapterId = adapterIdForRuntime(version);
+  if (!adapterId) return null;
+  return Object.freeze({ adapterId, line: 'target', profileSuffix: '-dsh' + version.replace(/[.-]/g, '') });
 }
 
 function portError(code, message, retryable = false, effect = 'none') {
   return Object.assign(new Error(message), { code, retryable, effect });
 }
 
-/** Exact adapters are a selection policy, not a claim of completed E2E certification. */
+/** The runtime still has to pass the live facade capability handshake. */
 function runtimeCompatibility(version) {
   const descriptor = runtimeDescriptor(version);
   if (descriptor) return Object.freeze({ state: 'available', adapterId: descriptor.adapterId });
-  return Object.freeze({ state: 'unverified', adapterId: null, reason: 'This exact DSH version has no verified adapter.' });
+  return Object.freeze({ state: 'unverified', adapterId: null, reason: 'This DSH version is outside the supported 0.2.2 and 0.3.0 lines.' });
 }
 
 function isTargetRuntimeVersion(version) {
@@ -79,15 +64,13 @@ function assertCapabilityIdentity(report, identity, instanceId) {
   }
   for (const name of ['workspaces', 'sessions', 'prompt', 'follow', 'cancelSession']) {
     if (report.features?.[name]?.state !== 'available') {
-      throw portError('CAPABILITY_UNAVAILABLE', `The runtime capability ${name} is unavailable.`);
+      throw portError('CAPABILITY_UNAVAILABLE', report.features?.[name]?.reason || `The runtime capability ${name} is unavailable.`);
     }
   }
   return report;
 }
 
 module.exports = {
-  TARGET_VERSION, TARGET_VERSIONS, SUPPORTED_VERSIONS, TARGET_ADAPTERS,
-  TARGET_ADAPTER: RUNTIME_DESCRIPTORS[TARGET_VERSION].adapterId,
-  RUNTIME_DESCRIPTORS, NODE_RANGE,
+  TARGET_LINE, NODE_RANGE,
   runtimeDescriptor, runtimeCompatibility, isTargetRuntimeVersion, portError, supportsTargetNode, verifyNodeRuntime, assertCapabilityIdentity,
 };

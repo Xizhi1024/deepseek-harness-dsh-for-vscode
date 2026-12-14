@@ -2,16 +2,16 @@
 
 ## Responsibility
 
-Integration **0.12.0** supplies the DSH host plugin and embedded browser client. Host files are plain ESM with no npm dependencies. Browser files register flat chunks with the upstream module loader. Exact target: DSH `0.2.2-rc.1` (adapter factory shared in `adapters/dsh020.js`, per-version entry point `dsh022rc1.js`). The subtraction removed the legacy line, the agent-tool bridge, and the optional LM/FIM routes.
+Integration **0.12.0** supplies the DSH host plugin and embedded browser client. Host files are plain ESM with no npm dependencies. Browser files register flat chunks with the upstream module loader. Target: the DSH 0.2.2 and 0.3.0 lines via the shared controller adapter. The subtraction removed the legacy line, the agent-tool bridge, and the optional LM/FIM routes.
 
 Package entries remain `lib/index.js` and `lib/client.js`. The client descriptor injects the public session controller, session UI, layout, workspace and Conversation packages. `src/dshIntegration.js` synchronizes all declared files into the selected runtime profile before startup.
 
 ## Target host path
 
 1. `lib/index.js` selects the target branch from the owned launch environment (`DSH_VSCODE_RUNTIME_VERSION`) and injects public `sessionController`, `workspaceController` and `webServer`. An unknown version mounts nothing (fail closed); the legacy REST translation and private openPath patching were removed.
-2. `lib/adapters/dsh020.js` (with the `dsh022rc1.js` entry point) maps exact upstream public operations into workspace/session/prompt/cancel/follow capabilities. Source revision/index continuity is checked before text normalization; snapshots reconcile a newly opened stream.
+2. `lib/adapters/dsh020.js` maps exact upstream public operations into workspace/session/prompt/cancel/follow capabilities. Source revision/index continuity is checked before text normalization; snapshots reconcile a newly opened stream.
 3. `lib/runtimeFacade.js` mounts authenticated `/api/vscode/v1/capabilities`, `/api/vscode/v1/rpc` and session-follow SSE. It validates payloads, bounds bodies/queues, and disposes iterators on disconnect. Long feeds are not terminated by the short RPC deadline.
-4. `contracts/runtime-v1.json`, `session-bridge-v1.json` and `validate.cjs` define and validate the normalized boundary (adapter identity `dsh-0.2.2-rc.1` only). The extension host reuses this validator through `src/protocol/runtime.js`.
+4. `contracts/runtime-v1.json`, `session-bridge-v1.json` and `validate.cjs` define and validate the normalized boundary (adapter identity encodes the exact runtime version). The extension host reuses this validator through `src/protocol/runtime.js`.
 
 Text prompt queue/steer semantics and session cancellation are explicit. Non-text file/image upload is not implemented as a guessed URI mapping.
 
@@ -40,10 +40,10 @@ Removed with the subtraction: `lib/tools.js` (agent bridge tools), `lib/lmRoute.
 
 Target private launch values include `DSH_VSCODE_API_TOKEN`, `DSH_VSCODE_RUNTIME_INSTANCE_ID` and `DSH_VSCODE_RUNTIME_VERSION`. Existing CH1, textDocumentBridge and watchdog variables remain separate. Tokens are transport-private and absent from public runtime identities.
 
-The target profile adds `-dsh022rc1`, separating plugin/patch configuration. Home-level sessions and credentials are still shared when processes use the same home. Only the extension-owned child is stopped by its lifecycle.
+The target profile adds a version-specific suffix, separating plugin/patch configuration. Home-level sessions and credentials are still shared when processes use the same home. Only the extension-owned child is stopped by its lifecycle.
 
 ## Validation
 
 - Host `node:test` (run with `--test-isolation=none` where the sandbox forbids spawned test children), integration tests, schema fixtures and packaging/sync allowlist checks.
-- Runtime surface verified against the installed DSH 0.2.2-rc.1 controllers (session list/follow/prompt/cancel/rename/create, workspace baseline/sessionIds/create, assistantStream and durable event vocabulary).
+- Runtime surface verified against the installed DSH 0.2.2-rc.1 and 0.2.2-rc.5 controllers (session list/follow/prompt/cancel/rename/create, workspace baseline/sessionIds/create, assistantStream and durable event vocabulary).
 - A07 partial, non-text upload unverified. No Marketplace publication or daily installation is implied.

@@ -20,6 +20,7 @@ function tmpHome() {
 
 test('the target profile name is deterministic while unknown versions keep the bare name', () => {
   assert.equal(deriveRuntimeProfileName('vscode', '0.2.2-rc.1'), 'vscode-dsh022rc1');
+  assert.equal(deriveRuntimeProfileName('vscode', '0.2.2-rc.5'), 'vscode-dsh022rc5');
   assert.equal(deriveRuntimeProfileName('personal', '0.1.2-rc.1'), 'personal');
   const long = 'a'.repeat(64);
   const first = deriveRuntimeProfileName(long, '0.2.2-rc.1');

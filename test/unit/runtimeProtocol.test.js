@@ -16,8 +16,14 @@ test('capability reports pair their runtime version with the exact adapter', () 
   const report = { protocolVersion: 1, adapterId: 'dsh-0.2.2-rc.1', runtimeVersion: '0.2.2-rc.1',
     integrationVersion: '0.12.0', runtimeInstanceId: 'runtime-1', reconnectMode: 'snapshot-reconcile', features };
   assert.equal(contract.validateCapabilityReport(report), true);
+  for (const runtimeVersion of ['0.3.0-rc.2', '0.3.0-rc.10', '0.3.0']) {
+    assert.equal(contract.validateCapabilityReport({ ...report, runtimeVersion, adapterId: 'dsh-' + runtimeVersion }), true);
+    assert.equal(contract.validateCapabilityReport({ ...report, runtimeVersion }), false);
+  }
+  assert.equal(contract.validateCapabilityReport({ ...report, runtimeVersion: '0.2.2-rc.5', adapterId: 'dsh-0.2.2-rc.5' }), true);
+  assert.equal(contract.validateCapabilityReport({ ...report, runtimeVersion: '0.2.2-rc.5' }), false, 'rc.5 cannot report the rc.1 adapter');
   assert.equal(contract.validateCapabilityReport({ ...report, runtimeVersion: '0.2.0-rc.1' }), false, 'mixed pairs are rejected');
-  assert.equal(contract.validateCapabilityReport({ ...report, runtimeVersion: '0.3.0-rc.1', adapterId: 'dsh-0.3.0-rc.1' }), false, 'unknown pairs are rejected');
+  assert.equal(contract.validateCapabilityReport({ ...report, runtimeVersion: '0.4.0-rc.1', adapterId: 'dsh-0.4.0-rc.1' }), false, 'unknown pairs are rejected');
 });
 
 test('RPC allow-list preserves steer and parts, rejects extra input and wrong replies', () => {

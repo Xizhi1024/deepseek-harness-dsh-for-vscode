@@ -4,15 +4,8 @@ import net from 'node:net';
 
 import { createLinkRoutes, editorOpenViaBridge } from './linkRoutes.js';
 import { installRuntimeFacade } from './runtimeFacade.js';
-import { createDsh022rc1Adapter } from './adapters/dsh022rc1.js';
-
-// Explicit selection table: one adapter factory per exact target version,
-// mirroring TARGET_RUNTIME_IDENTITIES in adapters/dsh020.js and the adapterId
-// enum in contracts/runtime-v1.json; an unknown version never gets a facade.
-// The subtraction keeps exactly one target: DSH 0.2.2-rc.1.
-const TARGET_ADAPTER_FACTORIES = Object.freeze({
-  '0.2.2-rc.1': createDsh022rc1Adapter,
-});
+import { createDsh020Adapter } from './adapters/dsh020.js';
+import contract from '../contracts/validate.cjs';
 
 const packageJson = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
 
@@ -326,7 +319,7 @@ function createWatchdogMonitor({
 
 function apply(ctx) {
   const runtimeVersion = process.env.DSH_VSCODE_RUNTIME_VERSION;
-  const targetRuntime = Object.prototype.hasOwnProperty.call(TARGET_ADAPTER_FACTORIES, runtimeVersion);
+  const targetRuntime = contract.adapterIdForRuntime(runtimeVersion) !== null;
   ctx.effect(() => {
     // C1 watchdog: if this DSH process is a VS Code-managed child, keep an eye
     // on its owner window and self-terminate only when the dual condition is
@@ -348,7 +341,7 @@ function apply(ctx) {
   // supported target versions.
   if (targetRuntime) ctx.inject(['sessionController', 'workspaceController', 'webServer'], (scope) => {
     const runtimeInstanceId = process.env.DSH_VSCODE_RUNTIME_INSTANCE_ID;
-    const adapter = TARGET_ADAPTER_FACTORIES[runtimeVersion]({ ctx: scope, runtimeInstanceId,
+    const adapter = createDsh020Adapter({ ctx: scope, runtimeInstanceId,
       integrationVersion: packageJson.version, runtimeVersion });
     const facade = installRuntimeFacade({ ctx: scope, adapter, runtimeInstanceId, token: process.env.DSH_VSCODE_API_TOKEN });
     return () => facade.dispose();

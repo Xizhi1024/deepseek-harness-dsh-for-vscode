@@ -20,13 +20,11 @@ window.__ModuleLoader__.load({
       return window.parent !== window && new URLSearchParams(window.location.search).get('dsh_embed') === 'vscode';
     }
 
-    // Exact target-line versions the loader understands. Mirrors the
-    // adapterId pairs in lib/adapters/dsh020.js and contracts/runtime-v1.json.
-    // The subtraction keeps exactly one target: DSH 0.2.2-rc.1.
-    const TARGET_RUNTIME_VERSIONS = ['0.2.2-rc.1'];
-    const TARGET_ADAPTER_IDS = { '0.2.2-rc.1': 'dsh-0.2.2-rc.1' };
+    // Mirrors the runtime family in contracts/validate.cjs. The exact
+    // version is still part of the session bridge handshake.
+    const TARGET_RUNTIME = /^0\.(?:2\.2|3\.0)(?:-rc\.[1-9][0-9]{0,8})?$/;
     const runtimeVersion = () => new URLSearchParams(window.location.search).get('dsh_runtime');
-    const targetRuntime = () => TARGET_RUNTIME_VERSIONS.includes(runtimeVersion());
+    const targetRuntime = () => TARGET_RUNTIME.test(runtimeVersion());
 
     function startTargetSessionBridge(ctx) {
       let disposed = false;
@@ -47,7 +45,7 @@ window.__ModuleLoader__.load({
           if (disposed || stopped) return;
           bridge = bridgeModule.createSessionBridge({
             ctx: scope, window, createBrowserSessionAdapter: adapterModule.createBrowserSessionAdapter,
-            runtimeIdentity: { runtimeVersion: runtimeVersion(), adapterId: TARGET_ADAPTER_IDS[runtimeVersion()] },
+            runtimeIdentity: { runtimeVersion: runtimeVersion(), adapterId: 'dsh-' + runtimeVersion() },
             nonce: new URLSearchParams(window.location.search).get('dsh_bridge_nonce'),
             initialSession: new URLSearchParams(window.location.search).get('dsh_session'),
           });

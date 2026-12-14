@@ -20,12 +20,10 @@ const LIMITS = Object.freeze({
 const record = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
 const own = (value, key) => Object.prototype.hasOwnProperty.call(value, key);
 
-// Exact runtimeVersion -> adapterId pairs. The JSON schemas bound each field
-// to its enum; this map enforces the pairing the enums alone cannot express.
-// Must cover every adapterId in both schema enums and never contain a range.
-const ADAPTER_BY_RUNTIME = Object.freeze({
-  '0.2.2-rc.1': 'dsh-0.2.2-rc.1',
-});
+// Keep the exact runtime identity in every handshake. Admit the 0.2.2 and 0.3.0 lines
+// to capability negotiation without enumerating individual release candidates.
+const targetRuntime = /^0\.(?:2\.2|3\.0)(?:-rc\.[1-9][0-9]{0,8})?$/;
+const adapterIdForRuntime = (version) => typeof version === 'string' && targetRuntime.test(version) ? 'dsh-' + version : null;
 
 function matches(value, rule, document = runtime, budget = { nodes: 0 }, depth = 0) {
   if (++budget.nodes > 200000 || depth > 40 || !rule) return false;
@@ -83,7 +81,7 @@ function validateRpcResponse(value, { method, requestId } = {}) {
   });
 }
 function validateCapabilityReport(value) {
-  return matches(value, runtime.$defs.CapabilityReport) && ADAPTER_BY_RUNTIME[value.runtimeVersion] === value.adapterId;
+  return matches(value, runtime.$defs.CapabilityReport) && adapterIdForRuntime(value.runtimeVersion) === value.adapterId;
 }
 function validateSessionUpdate(value) {
   return matches(value, runtime.$defs.SessionUpdate);
@@ -99,7 +97,7 @@ function validateSessionMessage(value, { direction, method, requestId } = {}) {
   const def = { 'hello-init': 'HelloInit', 'hello-ack': 'HelloAck', request: 'Request', targetChanged: 'TargetChanged' }[value.type];
   if (def) {
     if (!matches(value, bridge.$defs[def], bridge)) return false;
-    if (value.type === 'hello-ack' && ADAPTER_BY_RUNTIME[value.runtimeVersion] !== value.adapterId) return false;
+    if (value.type === 'hello-ack' && adapterIdForRuntime(value.runtimeVersion) !== value.adapterId) return false;
     if (value.type === 'targetChanged') return sameSurface(value, value.target);
     if (value.type === 'request' && value.method === 'insertion.capture') return sameSurface(value, value.params.expected);
     return true;
@@ -118,6 +116,7 @@ function assertSessionMessage(value, options) {
 }
 
 module.exports = Object.freeze({ SESSION_CHANNEL, SESSION_VERSION, LIMITS,
+  adapterIdForRuntime,
   validatePortError, createPortError, validateRpcRequest, validateRpcResponse,
   validateCapabilityReport, validateSessionUpdate, validateVisibleTarget,
   validateInsertionTicket, validateSessionMessage,

@@ -6,8 +6,8 @@ Vendored DSH integration packages copied by `src/dshIntegration.js` into the sel
 
 ## Version and data boundaries
 
-- Target: exact DSH `0.2.2-rc.1` only (subtraction decision: the extension keeps a single exact runtime; older target and legacy versions are intentionally unsupported and acquire no managed integration capabilities).
-- Target preparation uses the profile suffix `-dsh022rc1`. Plugin configuration is separated; home-level sessions and credentials remain shared when the home is shared.
+- Target: the DSH 0.2.2 and 0.3.0 lines. The facade checks the runtime controller methods.
+- Target preparation adds a suffix derived from the exact runtime version. Plugin configuration is separated; home-level sessions and credentials remain shared when the home is shared.
 - Source bytes are synchronized before the owned child starts. Activation without runtime selection does not overwrite a profile.
 - Packaging and synchronization allowlists cover host modules, shared contracts and flat browser chunks. A candidate artifact is not a Marketplace release.
 

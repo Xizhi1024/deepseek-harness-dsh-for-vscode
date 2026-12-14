@@ -13,14 +13,17 @@ test('compatibility diagnostics never extrapolate adapters across releases or fo
 });
 
 test('the exact supported line chooses the target transport contract', () => {
-  // Subtraction: 0.2.2-rc.1 is the only supported runtime; the legacy
-  // 0.1.2-rc.1 line and older target rcs are unknown (negotiate).
   assert.deepEqual(deriveRuntimeAdapter('0.2.2-rc.1'), {
     known: true, line: 'dsh-0.2.2-rc.1', openPathService: 'sessionController', sessionRoutes: 'vscode-facade-v1',
   });
   assert.deepEqual(deriveFeatureFlags('0.2.2-rc.1'), { known: true, patchOverlay: true, themeParam: true, toolsV3: true });
   assert.equal(deriveRuntimeIssues('0.2.2-rc.1').supported, true);
   assert.equal(deriveRuntimeIssues('0.2.2-rc.1').exportDoublePrefix, false);
+  assert.equal(deriveRuntimeAdapter('0.2.2-rc.5').line, 'dsh-0.2.2-rc.5');
+  assert.equal(deriveRuntimeIssues('0.2.2-rc.5').supported, true);
+  assert.equal(deriveRuntimeIssues('0.2.2-rc.4').supported, true);
+  assert.equal(deriveRuntimeIssues('0.2.2').supported, true);
+  assert.equal(deriveRuntimeIssues('0.2.3-rc.1').supported, false);
   assert.deepEqual(deriveRuntimeAdapter('0.1.2-rc.1'), {
     known: false, line: 'negotiate', openPathService: 'apiProxy|sessionController', sessionRoutes: 'negotiate',
   });

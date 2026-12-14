@@ -3,6 +3,18 @@
 本文件遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/) 规范，版本号遵循 [Semantic Versioning](https://semver.org/lang/zh-CN/)。
 All notable changes to this project are documented here, following [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.0.3] - 2026-12-15
+
+- 支持 DSH 0.3.0 正式版和 RC 版，保留 0.2.2 系列支持。
+  Accept DSH 0.3.0 releases and release candidates alongside 0.2.2, with exact host and browser identity checks.
+
+## [2.0.2]
+
+### Fixed / 修复
+
+- DSH `0.2.2` 系列进入运行时能力检查。侧栏继续核对实际版本、适配器和会话／工作区接口。
+  DSH `0.2.2` runtimes reach capability negotiation. The sidebar checks the exact runtime identity and the session/workspace interfaces.
+
 ## [2.0.1] - 2026-12-04
 
 ### Added / 新增

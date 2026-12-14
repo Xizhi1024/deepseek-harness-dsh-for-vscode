@@ -48,14 +48,15 @@ test('client never replays a mutation with unknown admission', async () => {
 });
 
 test('target adapter preserves queue/steer, public controller calls and one-shot workspace iteration', async () => {
-  const { createDsh022rc1Adapter } = await import('../../runtime-integration/dsh-vscode-integration/lib/adapters/dsh022rc1.js');
+  const { createDsh020Adapter } = await import('../../runtime-integration/dsh-vscode-integration/lib/adapters/dsh020.js');
   let releases = 0;
   let received;
-  const adapter = createDsh022rc1Adapter({ ctx: {
+  const adapter = createDsh020Adapter({ ctx: {
     workspaceController: { follow: () => ({ async *[Symbol.asyncIterator]() { try { yield { type: 'baseline', value: { items: [{ workspaceId: 'workspace-1', path: 'D:\\work', title: 'Work', sessionIds: ['session-1'] }] } }; } finally { releases++; } } }) },
     sessionController: { prompt: async (value) => { received = value; return { accepted: true }; }, cancel: () => ({ accepted: true }) },
   }, runtimeVersion: '0.2.2-rc.1', integrationVersion: '0.12.0', runtimeInstanceId: 'runtime-1' });
   const op = { requestId: 'request-1', signal: new AbortController().signal };
+  assert.deepEqual(adapter.capabilities().features.sessions, { state: 'unavailable', reason: 'DSH 0.2.2-rc.1 does not expose sessionController.list.' });
   assert.equal((await adapter.listWorkspaces(op))[0].id, 'workspace-1');
   assert.equal(releases, 1);
   await adapter.submitPrompt({ sessionId: 'session-1', content: [{ kind: 'text', text: 'hi' }], mode: 'steer', clientRequestId: 'request-1' }, op);
@@ -65,7 +66,7 @@ test('target adapter preserves queue/steer, public controller calls and one-shot
 });
 
 test('target adapter verifies source revision/index, preserves historical replacement semantics and confirms successful tools', async () => {
-  const { createDsh022rc1Adapter } = await import('../../runtime-integration/dsh-vscode-integration/lib/adapters/dsh022rc1.js');
+  const { createDsh020Adapter } = await import('../../runtime-integration/dsh-vscode-integration/lib/adapters/dsh020.js');
   const frames = [
     { type: 'snapshot', header: { id: 'session-1' }, records: [], cursor: -1, hasMore: false, assistantStream: { revision: 0 } },
     { type: 'event', event: { type: 'turn/start', seq: 0, data: { turn: 1 } } },
@@ -81,7 +82,7 @@ test('target adapter verifies source revision/index, preserves historical replac
     { type: 'event', event: { type: 'turn/end', seq: 6, data: { turn: 1, reason: { kind: 'completed' } } } },
   ];
   let returned = false;
-  const adapter = createDsh022rc1Adapter({ ctx: { workspaceController: {}, sessionController: { follow: () => ({ async *[Symbol.asyncIterator]() { try { yield* frames; } finally { returned = true; } } }) } }, runtimeVersion: '0.2.2-rc.1', integrationVersion: '0.12.0', runtimeInstanceId: 'runtime-1' });
+  const adapter = createDsh020Adapter({ ctx: { workspaceController: {}, sessionController: { follow: () => ({ async *[Symbol.asyncIterator]() { try { yield* frames; } finally { returned = true; } } }) } }, runtimeVersion: '0.2.2-rc.1', integrationVersion: '0.12.0', runtimeInstanceId: 'runtime-1' });
   const feed = await adapter.openFeed('session-1', { signal: new AbortController().signal });
   const updates = [];
   for await (const update of feed.events) { assert.equal(validateSessionUpdate(update), true, JSON.stringify(update)); updates.push(update); }

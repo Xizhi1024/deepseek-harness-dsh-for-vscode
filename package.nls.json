@@ -15,7 +15,7 @@
   "dsh.cfg.launch.method": "How DSH is launched. auto (default): resolve the installed official package, then fall back to the dsh command from PATH. managed: only the installed package. command: only the dsh command from PATH (see dsh.launch.command).",
   "dsh.cfg.launch.command": "The dsh command used when dsh.launch.method is command (or the auto fallback). A name resolved from PATH, default dsh.",
   "dsh.cfg.extraArgs": "Extra CLI arguments appended to every extension-owned dsh web launch (e.g. [\"--patch\", \"C:\\overlay.yml\"]). The extension-owned --host/--port/--profile flags always come first.",
-  "dsh.cfg.runtime.version": "Optional exact DSH runtime version pin (currently 0.2.2-rc.1). Empty resolves the installed official package automatically.",
+  "dsh.cfg.runtime.version": "Optional exact DSH runtime version pin (within the 0.2.2 and 0.3.0 lines). Empty resolves the installed official package automatically.",
   "dsh.cfg.features.clipboard-bridge": "Embedded copy/paste bridge between the DSH iframe and the VS Code clipboard.",
   "dsh.cfg.features.thread-attachment": "Add the active file/selection/problems to the DSH conversation (Add to Thread commands and thread module).",
   "dsh.cfg.features.editor-links": "Open DSH Read… and draft attachment links in this VS Code window (text document bridge).",

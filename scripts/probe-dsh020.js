@@ -3,7 +3,7 @@
 // node scripts/probe-dsh020.js <absolute-installed-dsh-package-root> <absolute-evidence-directory> --target <exact-version> [--with-local-provider]
 // This is a real runtime contract probe, not installed VSIX/UI acceptance.
 // The target version is explicit (supported targets live in
-// src/runtime/compatibility.js — currently DSH 0.2.2-rc.1 only); each run
+// src/runtime/compatibility.js — DSH 0.2.2 and 0.3.0 lines); each run
 // records what it probed so evidence can never be produced by quietly
 // substituting a version string.
 const assert = require('node:assert/strict');

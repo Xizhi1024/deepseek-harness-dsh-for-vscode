@@ -4,7 +4,7 @@
  *
  * Wiring layer only:
  *  - reads the dsh.* configuration (host/port/autoStart/closePolicy/runtime)
- *  - resolves the locally installed DSH runtime (exact target 0.2.2-rc.1)
+ *  - resolves the locally installed DSH runtime (target 0.2.2 and 0.3.0 lines)
  *    before every autoStart, then ensures one window-owned local DSH web
  *    server exists (or, when autoStart is disabled, reuses a user-managed
  *    configured endpoint)
@@ -77,7 +77,7 @@ const { createDshRuntimeClient } = require('./runtime/client');
 const { createSessionCoordinator } = require('./session/coordinator');
 const { createBrowserSessionProxy } = require('./session/browserProxy');
 const { validateSessionMessage, createPortError } = require('./protocol/runtime');
-const { runtimeDescriptor, SUPPORTED_VERSIONS } = require('./runtime/compatibility');
+const { runtimeDescriptor, TARGET_LINE } = require('./runtime/compatibility');
 const {
   HOME_MODES,
   bindRuntimeHome,
@@ -918,7 +918,7 @@ async function connectAttempt(context) {
         const descriptor = runtimeDescriptor(resolvedRuntime?.dshVersion);
         if (!descriptor) {
           const actualVersion = resolvedRuntime?.dshVersion || 'unknown';
-          const detail = `Select an exact supported DSH version (${SUPPORTED_VERSIONS.join(', ')}); the resolved version is unverified (${actualVersion}). Configure dsh.local.packageRoot to a supported installation.`;
+          const detail = `DSH ${actualVersion} is outside the ${TARGET_LINE} runtime line. Configure dsh.local.packageRoot to a supported installation.`;
           appendDiagnostic(`[runtime] ${detail}`);
           throw createPortError('UNSUPPORTED_RUNTIME', detail);
         }

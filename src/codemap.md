@@ -2,14 +2,14 @@
 
 ## Responsibility
 
-The CommonJS extension host for 2.0.0 (IDE-core subtraction): `extension.js` assembles exact runtime selection, the webview surface, the kept IDE features and the lifecycle infrastructure. No npm runtime dependencies. Target DSH is exactly `0.2.2-rc.1` (descriptor table in `runtime/compatibility.js`); everything else is rejected before spawn.
+The CommonJS extension host for 2.0.0 (IDE-core subtraction): `extension.js` assembles exact runtime selection, the webview surface, the kept IDE features and the lifecycle infrastructure. No npm runtime dependencies. Target DSH is the 0.2.2 and 0.3.0 lines. The supervisor checks the facade identity and capabilities after spawn.
 
 ## Runtime modules
 
 | Module | Responsibility |
 |---|---|
 | `runtime/identity.js` | Verify package manifest and construct immutable identity: version, adapter, executable/entrypoint/package root, home/profile, integration version |
-| `runtime/compatibility.js` | Exact adapter policy (`0.2.2-rc.1` only); verify the selected child Node satisfies `^22.19.0 \|\| >=24.0.0`; check capability identity |
+| `runtime/compatibility.js` | 0.2.2 and 0.3.0 lines admission; verify the selected child Node satisfies `^22.19.0 \|\| >=24.0.0`; check capability identity |
 | `runtime/supervisor.js` | Serialize ensure/stop/restart, prepare before spawn, hold private credentials, authenticate readiness, respect ownership and close policy (`verifyNode` injectable for sandboxed hosts) |
 | `runtime/client.js` | Authenticated facade RPC and bounded SSE with startup-cookie transport |
 | `localRuntimeResolver.js` | Resolve the locally installed official package (Windows shim discovery absorbed here); exports `packageRootsFromShim` |

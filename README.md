@@ -9,7 +9,7 @@ Map the DSH web frontend into the VS Code auxiliary sidebar, attach editor conte
 This release is a deliberate reduction: the extension now does exactly three things and nothing else.
 
 1. **Frontend mapping** — the DSH web UI runs inside the VS Code sidebar (and extra editor-area panels), backed by an owned local `dsh web` child.
-2. **Latest runtime only** — the exact target is DSH `0.2.2-rc.1`. Older versions (`0.2.0-rc.x`, `0.1.2-rc.1`) are intentionally unsupported; the download/provisioning pipeline was removed in favor of resolving your local installation.
+2. **DSH 0.2.2 and 0.3.0 lines.** the extension resolves the local CLI and checks session and workspace capabilities on startup.
 3. **A few IDE features** — add file/folder/selection/Problems to the conversation, open chat file links in the editor, and Ctrl+K / Ctrl+I inline edit.
 
 Cut in 2.0.0: VS Code chat participant `@dsh`, LM model routing, FIM tab completion, MCP consumption, the extension exports API, the Changes review subsystem, diagnostics/catalog/detection surfaces, onboarding, the legacy CH1/CH2 bridge lines, and every planning/evidence document.
@@ -19,7 +19,7 @@ Cut in 2.0.0: VS Code chat participant `@dsh`, LM model routing, FIM tab complet
 | Item | Requirement |
 |---|---|
 | VS Code | ≥ 1.106, desktop; remote, virtual and untrusted workspaces are unsupported |
-| Target DSH | Exactly `0.2.2-rc.1`; install with `npm i -g @deepseek-ai/dsh@0.2.2-rc.1` or use the desktop install |
+| Target DSH | `0.2.2` or `0.3.0` (including `-rc.N`) CLI. Install with `npm i -g @deepseek-ai/dsh@0.3.0-rc.2`. |
 | Node.js for the child | `^22.19.0 \|\| >=24.0.0`; the selected executable is checked independently of VS Code's Node |
 | Integration | `dsh-vscode-integration@0.12.0`, bundled and synced into the target profile |
 
@@ -46,7 +46,7 @@ Existing published builds are available from the [Marketplace](https://marketpla
 | `dsh.home.mode` | shared | `shared`: official `~/.dsh`; `isolated`: extension-private home |
 | `dsh.profile` | vscode | Base profile; the target adds `-dsh022rc1` |
 | `dsh.launch.method` | auto | `auto`: resolve the local install, fall back to the `dsh` CLI; `command`: CLI only |
-| `dsh.runtime.version` | empty | Optional exact version pin (must equal `0.2.2-rc.1`) |
+| `dsh.runtime.version` | empty | Optional exact version pin within the `0.2.2` or `0.3.0` line |
 | `dsh.closePolicy` | onVscodeExit | Owned-service lifecycle policy |
 | `dsh.features.thread-attachment` | true | Add-to-thread commands |
 | `dsh.features.editor-links` | true | Open chat file links in the editor |

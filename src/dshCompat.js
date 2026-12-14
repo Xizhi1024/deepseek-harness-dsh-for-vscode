@@ -1,7 +1,6 @@
 "use strict";
 
-const { LEGACY_VERSION, SUPPORTED_VERSIONS, runtimeDescriptor } = require('./runtime/compatibility');
-const EXACT_ADAPTER_VERSIONS = Object.freeze([...SUPPORTED_VERSIONS]);
+const { runtimeDescriptor } = require('./runtime/compatibility');
 
 /**
  * DSH version compatibility flags (plan §4 single source of truth).
@@ -137,7 +136,7 @@ function compareDshVersions(left, right) {
  *   All flags false with known=false when no exact adapter is defined.
  */
 function deriveFeatureFlags(dshVersion) {
-  if (!EXACT_ADAPTER_VERSIONS.includes(dshVersion)) {
+  if (!runtimeDescriptor(dshVersion)) {
     return { known: false, patchOverlay: false, themeParam: false, toolsV3: false };
   }
   const atLeast = (min) => compareVersions(dshVersion, min) >= 0;
@@ -174,7 +173,7 @@ function deriveFeatureFlags(dshVersion) {
  *   means an adapter exists, not that the current installation passed E2E.
  */
 function deriveRuntimeIssues(dshVersion) {
-  if (!EXACT_ADAPTER_VERSIONS.includes(dshVersion)) {
+  if (!runtimeDescriptor(dshVersion)) {
     return {
       known: false,
       supported: false,
@@ -186,8 +185,7 @@ function deriveRuntimeIssues(dshVersion) {
   return {
     known: true,
     supported: true,
-    // This observation is evidence for the legacy release only.
-    exportDoublePrefix: dshVersion === LEGACY_VERSION,
+    exportDoublePrefix: false,
     sparseProjectionTitles: compareVersions(dshVersion, PROJECTION_CACHE_MIN) < 0,
     moduleHmrWindowCrash: compareVersions(dshVersion, MODULE_HMR_OPTIN_MIN) < 0,
   };
@@ -236,5 +234,4 @@ module.exports = {
   PROJECTION_CACHE_MIN,
   MODULE_HMR_OPTIN_MIN,
   SESSION_CONTROLLER_MIN,
-  EXACT_ADAPTER_VERSIONS,
 };

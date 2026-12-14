@@ -52,7 +52,7 @@ assert.deepStrictEqual(rejected, [], `Forbidden package entries: ${rejected.join
 
 // Required-entry list reflects the subtraction keep set: the local-runtime
 // launch path (no provisioning pipeline), the webview/session/bridge surface
-// and the 0.2.2-rc.1-only integration package.
+// and the 0.2.2 integration package.
 for (const required of [
   'package.json',
   'LICENSE',
@@ -97,7 +97,6 @@ for (const required of [
   'runtime-integration/dsh-vscode-integration/lib/client.sessionBridge.js',
   'runtime-integration/dsh-vscode-integration/lib/runtimeFacade.js',
   'runtime-integration/dsh-vscode-integration/lib/adapters/dsh020.js',
-  'runtime-integration/dsh-vscode-integration/lib/adapters/dsh022rc1.js',
   'runtime-integration/dsh-vscode-integration/contracts/runtime-v1.json',
   'runtime-integration/dsh-vscode-integration/contracts/session-bridge-v1.json',
   'runtime-integration/dsh-vscode-integration/contracts/validate.cjs',

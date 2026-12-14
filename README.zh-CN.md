@@ -9,7 +9,7 @@
 本版本是一次刻意的减法：扩展只做三件事，别无其他。
 
 1. **前端映射** —— DSH 网页 UI 运行在 VS Code 侧栏（以及额外的编辑器分栏面板）内，由扩展自有的本地 `dsh web` 子进程支撑。
-2. **只跟最新版本** —— 目标版本精确为 DSH `0.2.2-rc.1`。旧版本（`0.2.0-rc.x`、`0.1.2-rc.1`）有意不再支持；下载/安装管线已移除，改为解析本地安装。
+2. **DSH 0.2.2 和 0.3.0 系列** —— 扩展解析本机 CLI，启动后检查会话和工作区接口。
 3. **少数 IDE 功能** —— 把文件/文件夹/选区/Problems 加入会话、聊天里的文件链接在编辑器打开、Ctrl+K / Ctrl+I 内联编辑。
 
 2.0.0 砍掉：VS Code 聊天参与者 `@dsh`、LM 模型路由、FIM Tab 补全、MCP 接入、扩展导出 API、Changes 审查子系统、诊断/目录/探测面板、引导向导、旧版 CH1/CH2 桥接通道，以及全部规划/证据文档。
@@ -19,7 +19,7 @@
 | 项 | 要求 |
 |---|---|
 | VS Code | ≥ 1.106 桌面版；不支持 remote、虚拟与不受信任工作区 |
-| 目标 DSH | 精确 `0.2.2-rc.1`；`npm i -g @deepseek-ai/dsh@0.2.2-rc.1` 或使用桌面版安装 |
+| 目标 DSH | `0.2.2` 或 `0.3.0`（含 `-rc.N`） CLI。可以用 `npm i -g @deepseek-ai/dsh@0.3.0-rc.2` 安装。 |
 | 子进程 Node.js | `^22.19.0 \|\| >=24.0.0`；独立检查所选可执行文件，与 VS Code 自带 Node 无关 |
 | 集成包 | `dsh-vscode-integration@0.12.0`，随扩展捆绑并同步进目标 profile |
 
@@ -46,7 +46,7 @@
 | `dsh.home.mode` | shared | `shared`：官方 `~/.dsh`；`isolated`：扩展私有 home |
 | `dsh.profile` | vscode | 基础 profile；目标版本追加 `-dsh022rc1` |
 | `dsh.launch.method` | auto | `auto`：解析本地安装，回退 `dsh` CLI；`command`：仅 CLI |
-| `dsh.runtime.version` | 空 | 可选的精确版本锁定（必须为 `0.2.2-rc.1`） |
+| `dsh.runtime.version` | 空 | 可选的 `0.2.2` 或 `0.3.0` 系列内精确版本锁定 |
 | `dsh.closePolicy` | onVscodeExit | 自有服务的生命周期策略 |
 | `dsh.features.thread-attachment` | true | 加入会话系列命令 |
 | `dsh.features.editor-links` | true | 聊天文件链接在编辑器打开 |

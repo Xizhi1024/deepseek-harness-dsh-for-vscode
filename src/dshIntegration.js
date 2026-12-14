@@ -13,7 +13,6 @@ const INTEGRATION_FILES = Object.freeze([
   'lib/client.sessionBridge.js',
   'lib/runtimeFacade.js',
   'lib/adapters/dsh020.js',
-  'lib/adapters/dsh022rc1.js',
   'contracts/runtime-v1.json',
   'contracts/session-bridge-v1.json',
   'contracts/validate.cjs',

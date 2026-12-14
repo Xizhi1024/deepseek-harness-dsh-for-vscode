@@ -2,20 +2,9 @@ import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 import contract from '../../contracts/validate.cjs';
 
-const { createPortError } = contract;
+const { adapterIdForRuntime, createPortError } = contract;
 const fail = (message) => { throw createPortError('RESYNC_REQUIRED', message, { retryable: true }); };
 const workspaceSummary = (item) => ({ id: item.workspaceId, rootPath: item.path, name: item.title ?? null });
-
-/**
- * Exact target runtime identities this package has an adapter for. Mirrors
- * contracts/runtime-v1.json (CapabilityReport.adapterId enum) and the
- * extension's src/runtime/compatibility.js RUNTIME_DESCRIPTORS — the three
- * must not drift. One entry per exact version; never a range. The
- * subtraction keeps exactly one target: DSH 0.2.2-rc.1.
- */
-export const TARGET_RUNTIME_IDENTITIES = Object.freeze({
-  '0.2.2-rc.1': 'dsh-0.2.2-rc.1',
-});
 
 /** Expand only the compact record vocabulary published by the pinned dsh-llm. */
 export function expandCompactStream(records) {
@@ -59,19 +48,10 @@ function recordFor(event, toolCalls) {
     clientRequestId: message.source?.kind === 'user' && typeof message.source.rpcId === 'string' ? message.source.rpcId : null, tool };
 }
 
-/**
- * Shared target-line host adapter for the exact DSH runtimes this package
- * supports (factory shape unchanged from the 0.2.0 line; the surface it
- * binds — sessionController/workspaceController vocabulary — was verified
- * against the installed 0.2.2-rc.1 controllers). The per-version entry
- * point (dsh022rc1.js) freezes the identity pair; this factory never
- * guesses one and rejects any (runtimeVersion, adapterId) pair that is not
- * in TARGET_RUNTIME_IDENTITIES.
- */
-export function createDsh020Adapter({ ctx, runtimeInstanceId, integrationVersion, runtimeVersion, adapterId }) {
-  if (typeof runtimeVersion !== 'string' || TARGET_RUNTIME_IDENTITIES[runtimeVersion] !== adapterId) {
-    throw createPortError('UNSUPPORTED_RUNTIME', 'The facade requires an exact, paired DSH target version and adapter.');
-  }
+/** Adapter for the supported runtimes' public session and workspace controllers. */
+export function createDsh020Adapter({ ctx, runtimeInstanceId, integrationVersion, runtimeVersion }) {
+  const adapterId = adapterIdForRuntime(runtimeVersion);
+  if (!adapterId) throw createPortError('UNSUPPORTED_RUNTIME', 'The facade requires DSH 0.2.2 or 0.3.0.');
   const sessions = ctx.sessionController;
   const workspaces = ctx.workspaceController;
   const pendingRoots = new Map();
@@ -251,10 +231,17 @@ export function createDsh020Adapter({ ctx, runtimeInstanceId, integrationVersion
   }
   return Object.freeze({
     capabilities() {
-      const available = { state: 'available' };
+      const capability = (service, name, methods) => {
+        const missing = methods.find((method) => typeof service?.[method] !== 'function');
+        return missing ? { state: 'unavailable', reason: `DSH ${runtimeVersion} does not expose ${name}.${missing}.` } : { state: 'available' };
+      };
       return { protocolVersion: 1, adapterId, runtimeVersion, integrationVersion,
         runtimeInstanceId, reconnectMode: 'snapshot-reconcile', features: {
-          workspaces: available, sessions: available, prompt: available, follow: available, cancelSession: available,
+          workspaces: capability(workspaces, 'workspaceController', ['follow', 'create']),
+          sessions: capability(sessions, 'sessionController', ['list', 'create', 'rename']),
+          prompt: capability(sessions, 'sessionController', ['prompt']),
+          follow: capability(sessions, 'sessionController', ['follow']),
+          cancelSession: capability(sessions, 'sessionController', ['cancel']),
         } };
     },
     listWorkspaces: async (op) => (await workspaceBaseline(op)).items.map(workspaceSummary),

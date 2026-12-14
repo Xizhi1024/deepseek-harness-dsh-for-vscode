@@ -25,7 +25,6 @@ const DEV_FILES = [
   'lib/client.sessionBridge.js',
   'lib/runtimeFacade.js',
   'lib/adapters/dsh020.js',
-  'lib/adapters/dsh022rc1.js',
   'contracts/runtime-v1.json',
   'contracts/session-bridge-v1.json',
   'contracts/validate.cjs',
@@ -90,13 +89,14 @@ test('a different extension version owning the directory triggers a full re-own'
     fs.writeFileSync(path.join(pkg, ...relative.split('/')), 'old:' + relative, 'utf8');
   }
   fs.writeFileSync(path.join(pkg, 'lib', 'watchdog.js'), 'foreign', 'utf8');
+  fs.writeFileSync(path.join(pkg, 'lib', 'adapters', 'dsh022rc1.js'), 'old wrapper', 'utf8');
   fs.writeFileSync(path.join(pkg, SYNC_MARKER_NAME), JSON.stringify({ syncedBy: '0.9.3' }), 'utf8');
 
   // The current version takes ownership back: foreign file swept, every
   // mixed-version byte restored, marker re-stamped.
   const result = installDshIntegration(home, dev, { profileName: 'web' });
   assert.equal(result.versionChanged, true);
-  assert.deepEqual([...result.foreignRemoved].sort(), ['lib/watchdog.js']);
+  assert.deepEqual([...result.foreignRemoved].sort(), ['lib/adapters/dsh022rc1.js', 'lib/watchdog.js']);
   assert.equal(result.copied, OLD_FILES.length); // the 5 old-byte files
   assert.equal(result.skipped, DEV_FILES.length - OLD_FILES.length); // extras were still dev bytes
   const marker = JSON.parse(fs.readFileSync(path.join(pkg, SYNC_MARKER_NAME), 'utf8'));
