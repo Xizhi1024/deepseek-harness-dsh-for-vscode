@@ -116,3 +116,61 @@ test('applyConfigurePatch is exported for direct use on a plain store shape', ()
   const config = createRuntimeConfig({ env: {} });
   assert.deepStrictEqual(applyConfigurePatch(config, undefined).applied.fim.tokens, 0);
 });
+
+test('applyConfigure stores, replaces and clears the active editor snapshot', () => {
+  const config = createRuntimeConfig({ env: {} });
+  assert.strictEqual(config.activeEditor, null, 'starts without editor context');
+
+  const applied = config.applyConfigure({
+    activeEditor: {
+      uri: 'file:///workspace/src/a.ts',
+      languageId: 'typescript',
+      dirty: true,
+      selection: { start: { line: 3, character: 2 }, end: { line: 5, character: 8 } },
+      selectedText: 'const x = 1;',
+      windowId: 'w-1',
+      at: 123,
+      readable: true,
+    },
+  });
+  assert.strictEqual(applied.applied.activeEditor.set, true);
+  assert.strictEqual(config.activeEditor.uri, 'file:///workspace/src/a.ts');
+  assert.strictEqual(config.activeEditor.dirty, true);
+  assert.deepStrictEqual(config.activeEditor.selection, {
+    start: { line: 3, character: 2 },
+    end: { line: 5, character: 8 },
+  });
+  assert.strictEqual(config.activeEditor.selectedText, 'const x = 1;');
+  assert.strictEqual(config.activeEditor.readable, true);
+
+  // REPLACE semantics: a second push wins (the most recently active window).
+  config.applyConfigure({ activeEditor: { uri: 'file:///workspace/src/b.ts' } });
+  assert.strictEqual(config.activeEditor.uri, 'file:///workspace/src/b.ts');
+  assert.strictEqual(config.activeEditor.selectedText, '');
+
+  // null clears the contribution (feature off / no editor open).
+  const cleared = config.applyConfigure({ activeEditor: null });
+  assert.strictEqual(cleared.applied.activeEditor.cleared, true);
+  assert.strictEqual(config.activeEditor, null);
+});
+
+test('applyConfigure rejects malformed active editor snapshots without mutating', () => {
+  const config = createRuntimeConfig({ env: {} });
+  config.applyConfigure({ activeEditor: { uri: 'file:///a.ts' } });
+  const before = config.activeEditor;
+  assert.throws(() => config.applyConfigure({ activeEditor: 'nope' }), /activeEditor must be an object or null/);
+  assert.throws(() => config.applyConfigure({ activeEditor: { uri: '' } }), /activeEditor\.uri/);
+  assert.throws(() => config.applyConfigure({ activeEditor: { uri: 'file:///a.ts', nope: 1 } }), /unknown activeEditor field/);
+  assert.throws(
+    () => config.applyConfigure({ activeEditor: { uri: 'file:///a.ts', selection: { start: { line: -1, character: 0 }, end: { line: 0, character: 0 } } } }),
+    /selection\.start\.line/
+  );
+  assert.strictEqual(config.activeEditor, before, 'a rejected patch leaves the previous snapshot intact');
+});
+
+test('active-editor state appears in the no-patch snapshot', () => {
+  const config = createRuntimeConfig({ env: {} });
+  assert.strictEqual(config.applyConfigure().applied.activeEditor, null);
+  config.applyConfigure({ activeEditor: { uri: 'file:///a.ts' } });
+  assert.deepStrictEqual(config.applyConfigure().applied.activeEditor, { uri: 'file:///a.ts' });
+});

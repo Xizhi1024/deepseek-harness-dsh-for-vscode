@@ -53,8 +53,23 @@ test('workspace context reads normalized settings and stable storage path', () =
     localNodePath: '',
     homeMode: 'shared',
     homePath: '',
+    // Active-editor context default: path + selected text (user request
+    // 2026-12-14); 'off' and 'metadata' degrade gracefully, unknown → default.
+    contextActiveEditor: 'selection',
   });
   assert.strictEqual(context.registryFilePath(), path.join('D:\\state', 'dsh-instances.json'));
+});
+
+test('workspace context normalizes the active-editor context mode', () => {
+  const withMode = (value) => createWorkspaceContext(
+    createHost({ values: { 'context.activeEditor': value } }),
+    { globalStorageUri: { fsPath: 'D:\\state' } }
+  ).config().contextActiveEditor;
+  assert.strictEqual(withMode('off'), 'off');
+  assert.strictEqual(withMode('metadata'), 'metadata');
+  assert.strictEqual(withMode('selection'), 'selection');
+  assert.strictEqual(withMode('nonsense'), 'selection', 'unknown modes fall back to the default');
+  assert.strictEqual(withMode(undefined), 'selection');
 });
 
 test('workspace context detects an explicitly pinned port and share mode overrides', () => {

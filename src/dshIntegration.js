@@ -22,6 +22,9 @@ const INTEGRATION_FILES = Object.freeze([
   // VS Code MCP server snapshot + its /api/vscode/mcp push route.
   'lib/mcpBridge.js',
   'lib/mcpRoute.js',
+  // 0.10.0 (active-editor context): normalization + model-facing rendering of
+  // the snapshot the extension pushes through /api/vscode/configure.
+  'lib/activeEditorContext.js',
 ]);
 // Records which extension version last owned the synced package directory.
 // See installDshIntegration: several installed/dev versions of this extension

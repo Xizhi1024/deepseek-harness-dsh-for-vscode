@@ -24,9 +24,16 @@
 //   - fim.baseUrl / fim.apiKey / fim.template / fim.maxTokens: REPLACE
 //     (machine-scope settings, identical across windows).
 //   - links: REPLACE (null disables editor-links outright).
+//   - activeEditor: REPLACE / clear. The most recently active VS Code window
+//     wins (the extension pushes on focus/editor/selection changes), so in a
+//     shared instance the model sees the file of the window the user is
+//     actually working in. See activeEditorContext.js for the model-facing
+//     rendering and the privacy boundary.
 //   - configureToken: never mutable here — it bootstraps from env only; a
 //     configure push cannot hand itself new authority.
 // ---------------------------------------------------------------------------
+
+import { normalizeActiveEditorState } from './activeEditorContext.js';
 
 const DEFAULT_FIM_TEMPLATE = '<｜fim▁begin｜>{prefix}<｜fim▁hole｜>{suffix}<｜fim▁end｜>';
 const DEFAULT_FIM_MAX_TOKENS = 256;
@@ -48,8 +55,9 @@ function usableToken(value) {
  * @param {object} [deps]
  * @param {object} [deps.env] - env source (default process.env); the spawn-env
  *   bootstrap snapshot.
- * @returns {object} store with `lm`, `fim`, `links`, `configureToken` and
- *   `applyConfigure(body)` (throws TypeError on a malformed patch).
+ * @returns {object} store with `lm`, `fim`, `links`, `activeEditor`,
+ *   `configureToken` and `applyConfigure(body)` (throws TypeError on a
+ *   malformed patch).
  */
 function createRuntimeConfig({ env = process.env } = {}) {
   const lmTokens = new Set();
@@ -78,6 +86,10 @@ function createRuntimeConfig({ env = process.env } = {}) {
   const linksHolder = { value: openUrl.length > 0 && openToken.length > 0
     ? Object.freeze({ openUrl, openToken })
     : null };
+  // Same holder pattern for the active-editor snapshot. It starts null: an
+  // instance whose extension never pushes (older extension, feature off, no
+  // editor open) contributes no editor context at all.
+  const activeEditorHolder = { value: null };
 
   return {
     lm: { tokens: lmTokens },
@@ -86,6 +98,12 @@ function createRuntimeConfig({ env = process.env } = {}) {
     _linksHolder: linksHolder,
     get links() {
       return linksHolder.value;
+    },
+    // Internal mutable holder for the active-editor snapshot; read via
+    // `activeEditor` (null until the extension pushes one).
+    _activeEditorHolder: activeEditorHolder,
+    get activeEditor() {
+      return activeEditorHolder.value;
     },
     // The configure authority is env-only by design (see header).
     configureToken: envString(env, 'DSH_VSCODE_CONFIGURE_TOKEN'),
@@ -118,6 +136,16 @@ function parseMaxTokens(raw) {
  *   } | null,                      // null = clear tokens (keep scalars)
  *   lm?: { addTokens?: string[] } | null,
  *   editorLinks?: { openUrl: string, openToken: string } | null,
+ *   activeEditor?: {
+ *     uri: string,                 // file:///… (required)
+ *     languageId?: string,
+ *     dirty?: boolean,
+ *     selection?: { start: { line: number, character: number }, end: { line: number, character: number } },
+ *     selectedText?: string,       // capped by activeEditorContext.js
+ *     windowId?: string,
+ *     at?: number,
+ *     readable?: boolean,          // vscode_editor_read is enabled
+ *   } | null,                      // null = no active editor / feature off
  * }
  */
 function applyConfigurePatch(config, body) {
@@ -125,12 +153,12 @@ function applyConfigurePatch(config, body) {
   if (typeof body !== 'object' || Array.isArray(body)) {
     throw new TypeError('configure body must be an object');
   }
-  const allowed = new Set(['fim', 'lm', 'editorLinks']);
+  const allowed = new Set(['fim', 'lm', 'editorLinks', 'activeEditor']);
   for (const key of Object.keys(body)) {
     if (!allowed.has(key)) throw new TypeError(`unknown configure field: ${key}`);
   }
 
-  const applied = { fim: null, lm: null, editorLinks: null };
+  const applied = { fim: null, lm: null, editorLinks: null, activeEditor: null };
 
   if (body.fim !== undefined) {
     const fimApplied = applyFimPatch(config, body.fim);
@@ -143,7 +171,22 @@ function applyConfigurePatch(config, body) {
   if (body.editorLinks !== undefined) {
     applied.editorLinks = applyLinksPatch(config, body.editorLinks);
   }
+  if (body.activeEditor !== undefined) {
+    applied.activeEditor = applyActiveEditorPatch(config, body.activeEditor);
+  }
   return { applied };
+}
+
+/**
+ * Replace (or clear) the active-editor snapshot. Validation happens before
+ * the mutation, so a malformed snapshot never leaves a partial state.
+ */
+function applyActiveEditorPatch(config, patch) {
+  const normalized = normalizeActiveEditorState(patch);
+  config._activeEditorHolder.value = normalized;
+  return normalized === null
+    ? { cleared: true }
+    : { set: true, uri: normalized.uri, hasSelection: normalized.selection !== null, hasSelectedText: normalized.selectedText.length > 0 };
 }
 
 function applyFimPatch(config, patch) {
@@ -239,6 +282,7 @@ function emptyApplied(config) {
     fim: { tokens: config.fim.tokens.size, baseUrlSet: config.fim.baseUrl.length > 0, keySet: config.fim.apiKey.length > 0 },
     lm: { tokens: config.lm.tokens.size },
     editorLinks: { enabled: config.links !== null },
+    activeEditor: config.activeEditor === null ? null : { uri: config.activeEditor.uri },
   };
 }
 

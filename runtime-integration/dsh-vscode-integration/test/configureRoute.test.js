@@ -129,3 +129,39 @@ test('readBearerToken parses the Authorization header', () => {
   assert.strictEqual(readBearerToken({ headers: {} }), '');
   assert.strictEqual(readBearerToken(null), '');
 });
+
+test('activeEditor pushes apply through the route and clear on null', async () => {
+  const webServer = fakeWebServer();
+  const config = createRuntimeConfig({ env: { DSH_VSCODE_CONFIGURE_TOKEN: 'cfg' } });
+  createConfigureRoute({ ctx: { webServer }, config });
+  const handler = webServer.registered[0].handler;
+
+  const applied = await call(
+    handler,
+    'POST',
+    authed('cfg'),
+    JSON.stringify({
+      activeEditor: {
+        uri: 'file:///workspace/src/a.ts',
+        languageId: 'typescript',
+        dirty: true,
+        selection: { start: { line: 0, character: 0 }, end: { line: 2, character: 4 } },
+        selectedText: 'const x = 1;',
+      },
+    }),
+  );
+  assert.strictEqual(applied.status, 200);
+  assert.strictEqual(applied.json.applied.activeEditor.set, true);
+  assert.strictEqual(config.activeEditor.uri, 'file:///workspace/src/a.ts');
+  assert.strictEqual(config.activeEditor.selectedText, 'const x = 1;');
+
+  // A malformed snapshot is rejected and leaves the running state untouched.
+  const rejected = await call(handler, 'POST', authed('cfg'), JSON.stringify({ activeEditor: { uri: '' } }));
+  assert.strictEqual(rejected.status, 400);
+  assert.strictEqual(config.activeEditor.uri, 'file:///workspace/src/a.ts');
+
+  const cleared = await call(handler, 'POST', authed('cfg'), JSON.stringify({ activeEditor: null }));
+  assert.strictEqual(cleared.status, 200);
+  assert.strictEqual(cleared.json.applied.activeEditor.cleared, true);
+  assert.strictEqual(config.activeEditor, null);
+});

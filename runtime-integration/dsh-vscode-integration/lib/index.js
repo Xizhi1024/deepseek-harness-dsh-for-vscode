@@ -9,6 +9,7 @@ import { createFimRoutes } from './fimRoutes.js';
 import { createLinkRoutes, editorOpenViaBridge } from './linkRoutes.js';
 import { createConfigureRoute } from './configureRoute.js';
 import { createRuntimeConfig } from './runtimeConfig.js';
+import { registerActiveEditorContext } from './activeEditorContext.js';
 import { createMcpBridge } from './mcpBridge.js';
 import { createMcpRoute } from './mcpRoute.js';
 
@@ -503,6 +504,13 @@ function apply(ctx, config) {
     const configure = createConfigureRoute({ ctx, config: runtimeConfig, log: (line) => console.error(`[dsh-vscode-integration] ${line}`) });
     return () => configure.dispose();
   }, 'dsh-vscode-integration: /api/vscode/configure route');
+
+  // Active-editor runtime context (2026-12-14, user request): the extension
+  // pushes the file the user is editing over the configure route, and this
+  // contribution tells the model about it before every turn. Registration is
+  // in activeEditorContext.js (dynamic inject, optional service) so the
+  // pure rendering and the optional-service wiring stay unit-testable.
+  registerActiveEditorContext(ctx, runtimeConfig);
 
   // B3 (issue #6): same-origin open-link route for reply-path linkify. The
   // browser client POSTs { path, line, col }; this side resolves relative

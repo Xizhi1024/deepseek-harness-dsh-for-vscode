@@ -1,7 +1,7 @@
 # Known Issues / 问题记录
 
-> 更新日期：2026-11-17 · 对应版本：**1.2.1** · 当前**0 个未修复已知问题**
-> Updated 2026-11-17 · tracks **1.2.1** · **0 open issues**
+> 更新日期：2026-12-14 · 对应版本：**1.2.1**（含 Unreleased 修复） · 当前**0 个未修复已知问题**
+> Updated 2026-12-14 · tracks **1.2.1** (with the Unreleased fix) · **0 open issues**
 
 迁移说明：1.2.0 已把扩展迁移到 typert 线上协议，并要求 dsh ≥ 0.1.5-rc.2——斜杠式 JSON-RPC + `/api/remote.mux` WebSocket，旧式 `session.list` / `workspace.list` / `events.mux` / `session.export` 端点全部移除、无降级（见 [CHANGELOG.md](CHANGELOG.md)）。`session/prompt` 请求 id 改为客户端生成；会话回填改走 follow 快照的 `records`。
 Migration note: 1.2.0 hardcodes the typert wire protocol and requires dsh ≥ 0.1.5-rc.2 — slashed JSON-RPC plus `/api/remote.mux` WebSocket; the legacy `session.list` / `workspace.list` / `events.mux` / `session.export` endpoints are gone with no fallback. `session/prompt` request ids are client-minted and the changes-view backfill reads the follow snapshot's `records`.
@@ -33,6 +33,16 @@ Past issues and their fixes (details in the changelog and dev notes):
 | 15 | 断连后 Retry 偶发卡死：一元 DSH API 的 `fetch` 无响应超时（服务接 TCP 不回包时永久 pending，后续 Retry 排在 LifecycleQueue 后面），健康轮询的 async rejection 也会让启动 promise 永久 pending / Retry sometimes hung after a disconnect: unary DSH API fetches had no response timeout (a server accepting TCP without answering left the bind pending forever and queued every later Retry), and an async rejection in the spawn health poll could leave the startup promise pending | 1.2.1 |
 | 16 | 偶尔无法关联当前工作目录：`connectNow` 在运行时解析/冷启动前抓 cwd，期间切换文件夹后仍绑定旧根；绑定失败还把 `boundCwd` 记为已绑定，后续 rebind 因 sameRoot 早退 / occasionally failed to associate the current working directory: connectNow captured the cwd before runtime resolution/cold boot and still bound the old root after a folder switch; a failed bind also marked boundCwd as bound, making later rebinds early-return | 1.2.1 |
 | 17 | DSH 启动后其他扩展注册的 MCP 服务器要重启 DSH 才可用：MCP 桥把服务器渲染成启动 overlay 行，而 overlay 只在进程启动时组合，后激活/后注册的服务器（及刷新过的 token）永远进不了运行中的 ToolRuntime / MCP servers registered by other extensions needed a DSH restart: the bridge rendered boot-overlay rows, but the overlay is composed only when the process starts, so servers (and refreshed tokens) registered after DSH came up could never reach the running ToolRuntime | 1.2.1 |
+| 18 | 离开一段时间再回来，侧栏报「DSH 服务停止响应」并要求手点 Retry：就绪后的健康看门狗把**一次** 3s 探测失败当成永久断连并自清定时器；休眠唤醒（WSL 虚拟机随宿主挂起后所有定时器同时触发）、事件循环繁忙或短暂 401 都会命中。现场同一实例 pid/token 从未变化，而「失联」行之后紧跟着同 URL 上成功的 MCP 推送 / after being away the sidebar reported the DSH service stopped answering and needed a manual Retry: the post-ready watchdog treated one missed 3s probe as a permanent loss and disarmed itself; sleep/resume (all timers fire at once after the WSL VM unfreezes), a busy event loop or a momentary 401 all trigger it — while the same instance's pid/token never changed and a successful MCP POST to the same URL follows the "lost" line | Unreleased |
+
+## 验收提示 / Verification notes（离开一段时间后的误报断连与原地自愈，2026-12-14 修复）
+
+- 现场取证：`grep -n "\[watchdog\]" /home/andy/.vscode-server/data/logs/*/exthost*/output_logging_*/*DSH*.log` 可看到历次「stopped answering」；对照 `dsh-instances.json` 里的 `pid`/`authToken`/`at`——本次实例 pid 2993 自 10:39 起未变，失联行后面紧跟同一 URL 上成功的 `[mcp-bridge] hot-applied`，证明是误报。宿主休眠时长可用 `journalctl --list-boots` 的启动时间减去 `uptime -s`（本次相差 1h28m，另有 `hrtimer: interrupt took …` 标记恢复时刻）。
+- 验收（修复后）：① 单次或两次探测失败**不得**出现断连页，看门狗保持 armed；② 连续 4 次失败才出现断连页，且 DSH 输出通道每次失联只写一条 `[watchdog] … stopped answering`；③ 端点恢复应答后 ≤10s（恢复轮询节拍）侧栏自动回到 iframe，输出通道出现 `[watchdog] DSH service answered again; restoring the sidebar`，无需 Retry；④ 窗口重新聚焦、或侧栏重新可见时立即探测（不必等 30s 节拍）；⑤ 子进程真的死掉时仍停在断连页，Retry 行为不变（自动重启不在本次范围）。
+- 回归：`test/unit/serverWatchExtra.test.js`（短暂失败不报失联；确认失联只报一次并继续轮询；`kickHealthCheck` 立即探测）与 `test/extension.test.js` 的「watchdog recovery restores the live iframe without a manual Retry」（恢复原地还原 iframe；迟到的 `recovered` 不覆盖更新的错误页）。
+  Evidence: grep the per-window DSH output logs for `[watchdog]`; compare `dsh-instances.json` `pid`/`authToken`/`at` — the instance never restarted, and a successful `[mcp-bridge] hot-applied` to the same URL follows each "lost" line. Host suspend time = journal boot time minus `uptime -s` (1h28m here; `hrtimer: interrupt took …` marks the resume).
+  Post-fix: (1) one or two missed probes must not show the lost page and the watchdog stays armed; (2) four consecutive misses show it, with exactly one `[watchdog] … stopped answering` per episode; (3) when the endpoint answers again the sidebar restores the iframe within ~10s with a `[watchdog] DSH service answered again; restoring the sidebar` line and no Retry; (4) window focus or a newly visible sidebar probes immediately; (5) a genuinely dead child still leaves the lost page with Retry (auto-restart is out of scope).
+  Regression: three `serverWatchExtra.test.js` cases and the extension case "watchdog recovery restores the live iframe without a manual Retry".
 
 ## 验收提示 / Verification notes（多窗口共享实例、断连 Retry、工作区 cwd，2026-10-21 修复）
 

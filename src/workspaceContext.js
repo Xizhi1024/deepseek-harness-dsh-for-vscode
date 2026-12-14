@@ -6,6 +6,24 @@ const { SHARE_MODES, normalizeShareMode } = require('./runtimeEnvironment');
 const { hasExplicitSetting } = require('./dshHome');
 
 /**
+ * How much of the active editor is shared with DSH:
+ *  - 'off'       — nothing (the model is not told about the editor at all);
+ *  - 'metadata'  — path, language, dirty flag and selection range;
+ *  - 'selection' — the above plus the selected text (bounded).
+ * Unknown values fall back to the most useful mode.
+ * @type {ReadonlySet<string>}
+ */
+const ACTIVE_EDITOR_CONTEXT_MODES = Object.freeze(new Set(['off', 'metadata', 'selection']));
+
+/**
+ * @param {unknown} value - Raw dsh.context.activeEditor setting.
+ * @returns {'off'|'metadata'|'selection'} Normalized mode.
+ */
+function normalizeActiveEditorContextMode(value) {
+  return typeof value === 'string' && ACTIVE_EDITOR_CONTEXT_MODES.has(value) ? value : 'selection';
+}
+
+/**
  * Bind workspace and configuration reads to one VS Code extension context.
  *
  * @param {object} vscode - VS Code facade.
@@ -44,6 +62,9 @@ function createWorkspaceContext(vscode, extensionContext) {
           : [],
         homeMode: String(settings.get('home.mode', 'shared') || 'shared'),
         homePath: String(settings.get('home.path', '') || ''),
+        // Active-editor runtime context: 'off' | 'metadata' | 'selection'
+        // (see normalizeActiveEditorContextMode).
+        contextActiveEditor: normalizeActiveEditorContextMode(settings.get('context.activeEditor', 'selection')),
       };
     },
 
@@ -74,4 +95,4 @@ function createWorkspaceContext(vscode, extensionContext) {
   });
 }
 
-module.exports = { createWorkspaceContext };
+module.exports = { ACTIVE_EDITOR_CONTEXT_MODES, createWorkspaceContext, normalizeActiveEditorContextMode };

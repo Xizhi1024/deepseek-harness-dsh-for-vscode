@@ -663,6 +663,21 @@
 					"type": "boolean",
 					"default": false,
 					"description": "%dsh.cfg.bridge.ui%"
+				},
+				"dsh.context.activeEditor": {
+					"type": "string",
+					"enum": [
+						"off",
+						"metadata",
+						"selection"
+					],
+					"enumDescriptions": [
+						"%dsh.cfg.context.activeEditor.off%",
+						"%dsh.cfg.context.activeEditor.metadata%",
+						"%dsh.cfg.context.activeEditor.selection%"
+					],
+					"default": "selection",
+					"description": "%dsh.cfg.context.activeEditor%"
 				}
 			}
 		}

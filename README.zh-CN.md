@@ -8,6 +8,7 @@
 
 - **侧边栏即对话**：`Ctrl+Alt+B` 打开；复制/粘贴/右键菜单、文件跳转、主题跟随全部原生
 - **上下文附加**：右键把文件 / 选区 / 文件夹 / Problems 以紧凑链接加入对话草稿，绝不粘贴源码、绝不自动发送
+- **当前文件自动进上下文**：模型每轮都知道你正在编辑哪个文件、选中了哪一段（`dsh.context.activeEditor`，可切到仅元数据或关闭），不往输入框插任何文字
 - **DSH 变更评审**：DSH 推送的工作区编辑进入专门树视图，diff / 接受 / 撤销，写文件前必须审批（默认开启）
 - **@dsh 聊天参与者**：VS Code 原生聊天里输入 `@dsh` 直连本地 DSH 会话，流式回复，不占 Copilot 配额（默认开启）
 - **进阶可选**：Ctrl+K / Ctrl+I 内联编辑、模型路由进 VS Code 选择器、MCP 消费 / MCP 桥接（其他扩展注册的 MCP 服务器直达 DSH 原生 MCP 客户端）、终端 / UI 桥、FIM Tab 补全——全部挂在显式同意开关后
@@ -59,6 +60,7 @@
 | `dsh.fim.baseUrl` | (空) | 上游 FIM 端点（OpenAI 兼容 completions API 完整 URL） |
 | `dsh.keybindings.ctrlL` | true | Ctrl+L 把选区加入对话草稿（绝不发送） |
 | `dsh.bridge.terminal` / `editorRead` / `ui` | false | 终端 / 编辑器读取 / UI 表面桥（同意开关） |
+| `dsh.context.activeEditor` | selection | 自动把当前编辑文件作为模型上下文：`off` 关闭；`metadata` 只给路径/语言/未保存标记/选区范围；`selection` 另含选中文本（≤8000 字符）。不向输入框插入文字 |
 
 完整键列表见 `package.json`；诊断用命令 **DSH: Diagnose**。
 

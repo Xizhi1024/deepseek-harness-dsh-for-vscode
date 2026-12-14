@@ -31,6 +31,10 @@ function createFakeVscode(configOverrides = {}) {
     // semantics; opt into them explicitly so the environment-shared default
     // (adoption, WSL port shift, adopter-aware stops) stays opt-in here.
     'share.mode': 'window',
+    // Active-editor context defaults (dsh.context.activeEditor): path +
+    // selected text; editorRead stays off unless a test opts in.
+    'context.activeEditor': 'selection',
+    'bridge.editorRead': false,
     ...configOverrides,
   };
   const api = {
@@ -117,6 +121,7 @@ function createFakeVscode(configOverrides = {}) {
     },
     window: {
       activeTextEditor: null,
+      state: { focused: true },
       createQuickPick() {
         return {
           onDidAccept: null,
@@ -146,7 +151,21 @@ function createFakeVscode(configOverrides = {}) {
       createStatusBarItem() {
         return { show() {}, text: '', tooltip: '' };
       },
-      onDidChangeActiveTextEditor() { return disposable(); },
+      onDidChangeActiveTextEditor(listener) {
+        registrations.activeEditorChanged = listener;
+        return disposable();
+      },
+      onDidChangeTextEditorSelection(listener) {
+        // The extension registers this event twice (active-editor context in
+        // setupCoreServer and CH1 metadata notifications in the bridge setup);
+        // keep every listener so a test can dispatch to both, like VS Code.
+        (registrations.selectionChangedListeners ||= []).push(listener);
+        return disposable();
+      },
+      onDidChangeWindowState(listener) {
+        registrations.windowStateChanged = listener;
+        return disposable();
+      },
       registerTreeDataProvider(id, provider) {
         registrations.tree = { id, provider };
         return disposable();
@@ -185,11 +204,19 @@ function createFakeVscode(configOverrides = {}) {
       getWorkspaceFolder() { return undefined; },
       onDidChangeConfiguration() { return disposable(); },
       onDidChangeWorkspaceFolders() { return disposable(); },
+      onDidChangeTextDocument(listener) {
+        registrations.textDocumentChanged = listener;
+        return disposable();
+      },
+      onDidSaveTextDocument(listener) {
+        registrations.textDocumentSaved = listener;
+        return disposable();
+      },
       async openTextDocument(uri) { return { uri }; },
       async applyEdit() { return true; },
     },
   };
-  return { api, commands, registrations, shownDocuments, informationMessages, errorMessages, warningMessages, outputChannels };
+  return { api, commands, registrations, configuration, shownDocuments, informationMessages, errorMessages, warningMessages, outputChannels };
 }
 
 function waitFor(predicate, timeoutMs = 2000) {
@@ -293,8 +320,10 @@ test('activation registers the public host surface through injected dependencies
   assert.strictEqual(typeof versionedBridgeOptions.handlers['vscode/extensions/openDetails'], 'function');
   // Cumulative merge resolution: theme-follow listener + dsh.restartClean (B)
   // + dsh.addFolderToThread registration (C3) + DSH OutputChannel (C1) each add one,
-  // + the L0 fallback dsh.changes tree provider (0.9.4 view-data guard).
-  assert.strictEqual(context.subscriptions.length, 27);
+  // + the L0 fallback dsh.changes tree provider (0.9.4 view-data guard),
+  // + the active-editor context listeners (window focus, selection, text
+  //   document, save — 2026-12-14).
+  assert.strictEqual(context.subscriptions.length, 31);
   assert.strictEqual(ensureRuntimeCalls, 0, 'autoStart=false must not resolve the managed runtime');
 
   // Windows drive paths are not absolute on POSIX; build platform-neutral
@@ -401,6 +430,261 @@ test('crash after ready clears stale state and restart reconnects', async () => 
     !fake.informationMessages.some((message) => message.includes('reused')),
     'restart after crash must not report a reused server'
   );
+
+  await deactivate();
+});
+
+test('watchdog recovery restores the live iframe without a manual Retry', async () => {
+  const fake = createFakeVscode();
+  const context = {
+    globalStorageUri: { fsPath: path.join(os.tmpdir(), `dsh-extension-test-recover-${process.pid}`) },
+    subscriptions: [],
+  };
+  let statusCallback = null;
+  let visibilityListener = null;
+  let kickCalls = 0;
+  const manager = {
+    setResolvedRuntime() {},
+    ensureServer(options) {
+      return Promise.resolve({
+        url: `http://${options.host}:${options.port}`,
+        host: options.host,
+        port: options.port,
+        pid: 4242,
+        owned: true,
+      });
+    },
+    hasOwnedChild() { return false; },
+    cancelPending() {},
+    async stop() {},
+    clearHealthWatch() {},
+    kickHealthCheck() { kickCalls += 1; return true; },
+  };
+
+  await activateWithDependencies(context, {
+    vscode: fake.api,
+    async startTextDocumentBridge() {
+      return { env: {}, async close() {} };
+    },
+    async startVersionedBridge() {
+      return { env: {}, async close() {} };
+    },
+    createServerManager(options) {
+      statusCallback = options.onStatus;
+      return manager;
+    },
+    async ensureManagedRuntime() {
+      throw new Error('autoStart=false must not resolve the managed runtime');
+    },
+  });
+
+  let viewHtml = '';
+  const view = {
+    webview: {
+      options: null,
+      onDidReceiveMessage() { return disposable(); },
+      set html(value) { viewHtml = value; },
+      get html() { return viewHtml; },
+    },
+    visible: true,
+    onDidDispose() { return disposable(); },
+    onDidChangeVisibility(listener) { visibilityListener = listener; return disposable(); },
+  };
+  fake.registrations.webview.provider.resolveWebviewView(view);
+  await waitFor(() => viewHtml.includes('iframe'));
+
+  // Showing the sidebar again is a "user is back" signal: probe immediately.
+  assert.strictEqual(typeof visibilityListener, 'function');
+  visibilityListener();
+  assert.strictEqual(kickCalls, 1, 'view visibility must kick the watchdog');
+
+  // Confirmed loss: the sidebar shows the (translated, retryable) lost page.
+  statusCallback({
+    state: 'lost',
+    message: 'DSH service stopped answering at http://{host}:{port}',
+    params: { host: '127.0.0.1', port: 3080 },
+  });
+  await waitFor(() => !viewHtml.includes('iframe') && viewHtml.includes('btn-retry'));
+  assert.ok(viewHtml.includes('DeepSeek Harness connection lost'), 'lost page rendered');
+
+  // The manager kept probing and sees the service answer again: the sidebar
+  // must restore itself, not stay dead until the user presses Retry.
+  statusCallback({
+    state: 'recovered',
+    message: 'DSH service is answering again at http://{host}:{port}',
+    params: { host: '127.0.0.1', port: 3080 },
+  });
+  await waitFor(() => viewHtml.includes('iframe'));
+  assert.ok(!viewHtml.includes('btn-retry'), 'lost page must be gone, not stacked under the iframe');
+
+  // A recovery event that arrives after the page moved on must be ignored:
+  // it may only restore when THIS window is still on the lost page.
+  statusCallback({
+    state: 'lost',
+    message: 'DSH service stopped answering at http://{host}:{port}',
+    params: { host: '127.0.0.1', port: 3080 },
+  });
+  await waitFor(() => viewHtml.includes('btn-retry'));
+  statusCallback({ state: 'error', message: 'DSH process exited unexpectedly (pid=4242, code=1, signal=null)' });
+  await waitFor(() => viewHtml.includes('DeepSeek Harness unavailable'));
+  const errorPage = viewHtml;
+  statusCallback({
+    state: 'recovered',
+    message: 'DSH service is answering again at http://{host}:{port}',
+    params: { host: '127.0.0.1', port: 3080 },
+  });
+  await new Promise((resolve) => setTimeout(resolve, 30));
+  assert.strictEqual(viewHtml, errorPage, 'a stale recovered event must not paint over the error page');
+
+  await deactivate();
+});
+
+test('active editor is pushed as model context (path + selection, then cleared)', async () => {
+  const fake = createFakeVscode();
+  const context = {
+    globalStorageUri: { fsPath: path.join(os.tmpdir(), `dsh-extension-test-editor-${process.pid}`) },
+    subscriptions: [],
+  };
+  const manager = {
+    setResolvedRuntime() {},
+    ensureServer(options) {
+      return Promise.resolve({
+        url: `http://${options.host}:${options.port}`,
+        host: options.host,
+        port: options.port,
+        pid: 4242,
+        owned: true,
+        configureToken: 'cfg-test', // allow-secret-scan (test fixture)
+      });
+    },
+    hasOwnedChild() { return false; },
+    cancelPending() {},
+    async stop() {},
+    clearHealthWatch() {},
+    kickHealthCheck() { return true; },
+  };
+
+  await activateWithDependencies(context, {
+    vscode: fake.api,
+    async startTextDocumentBridge() { return { env: {}, async close() {} }; },
+    async startVersionedBridge() { return { env: {}, async close() {} }; },
+    createServerManager() { return manager; },
+    async ensureManagedRuntime() { throw new Error('autoStart=false must not resolve the managed runtime'); },
+  });
+
+  let viewHtml = '';
+  const view = {
+    webview: {
+      options: null,
+      onDidReceiveMessage() { return disposable(); },
+      set html(value) { viewHtml = value; },
+      get html() { return viewHtml; },
+    },
+    onDidDispose() { return disposable(); },
+  };
+  fake.registrations.webview.provider.resolveWebviewView(view);
+  await waitFor(() => viewHtml.includes('iframe'));
+
+  const originalFetch = global.fetch;
+  const posts = [];
+  global.fetch = async (url, options) => {
+    posts.push({ url: String(url), options: options || {}, body: JSON.parse(options && options.body ? options.body : '{}') });
+    return { ok: true, status: 200, async text() { return '{}'; } };
+  };
+  try {
+    const document = {
+      uri: { scheme: 'file', toString: () => 'file:///workspace/src/app.ts' },
+      languageId: 'typescript',
+      isDirty: true,
+      // Small selection: read directly through getText(selection).
+      getText() { return 'const answer = 42;'; },
+      offsetAt(point) { return point.line * 100 + point.character; },
+      positionAt(offset) { return { line: 0, character: offset }; },
+    };
+    const editor = {
+      document,
+      selection: {
+        isEmpty: false,
+        start: { line: 1, character: 2 },
+        end: { line: 3, character: 4 },
+      },
+    };
+    fake.api.window.activeTextEditor = editor;
+    assert.strictEqual(typeof fake.registrations.activeEditorChanged, 'function');
+    fake.registrations.activeEditorChanged(editor);
+
+    await waitFor(() => posts.length > 0);
+    const first = posts.find((post) => post.body && post.body.activeEditor);
+    assert.ok(first, 'editor change must POST /api/vscode/configure');
+    assert.ok(first.url.endsWith('/api/vscode/configure'));
+    assert.match(first.options.headers.Authorization, /^Bearer /);
+    assert.deepStrictEqual(first.body.activeEditor, {
+      uri: 'file:///workspace/src/app.ts',
+      languageId: 'typescript',
+      dirty: true,
+      readable: false,
+      windowId: first.body.activeEditor.windowId,
+      selection: {
+        start: { line: 1, character: 2 },
+        end: { line: 3, character: 4 },
+      },
+      selectedText: 'const answer = 42;',
+      at: first.body.activeEditor.at,
+    });
+    assert.ok(typeof first.body.activeEditor.windowId === 'string' && first.body.activeEditor.windowId.length > 0);
+    assert.ok(Number.isFinite(first.body.activeEditor.at));
+
+    // Selection-only edits update the same snapshot (debounced).
+    editor.selection = {
+      isEmpty: false,
+      start: { line: 5, character: 0 },
+      end: { line: 5, character: 6 },
+    };
+    const before = posts.length;
+    const selectionEvent = { textEditor: editor, selections: [editor.selection] };
+    for (const listener of fake.registrations.selectionChangedListeners || []) listener(selectionEvent);
+    await waitFor(() => posts.length > before);
+    const second = posts[posts.length - 1];
+    assert.deepStrictEqual(second.body.activeEditor.selection, {
+      start: { line: 5, character: 0 },
+      end: { line: 5, character: 6 },
+    });
+
+    // Clicking into the DSH sidebar makes window.activeTextEditor undefined.
+    // The tab is still open, so the context must stay on that file instead of
+    // clearing exactly when the user starts typing a prompt.
+    fake.api.window.visibleTextEditors = [{ document }];
+    fake.api.window.activeTextEditor = undefined;
+    const beforeFocus = posts.length;
+    fake.registrations.windowStateChanged({ focused: true });
+    await waitFor(() => posts.length > beforeFocus);
+    assert.strictEqual(
+      posts[posts.length - 1].body.activeEditor.uri,
+      'file:///workspace/src/app.ts',
+      'focus moved off the editor but the tab is visible: keep the file'
+    );
+
+    // Closing the last tab really does clear it.
+    fake.api.window.visibleTextEditors = [];
+    const beforeClose = posts.length;
+    fake.registrations.windowStateChanged({ focused: true });
+    await waitFor(() => posts.length > beforeClose);
+    assert.strictEqual(posts[posts.length - 1].body.activeEditor, null, 'no visible editor left → clear');
+
+    // Turning the feature off CLEARS the plugin state (null, not silence).
+    fake.api.window.activeTextEditor = editor;
+    fake.api.window.visibleTextEditors = [{ document }];
+    const beforeReenable = posts.length;
+    fake.registrations.activeEditorChanged(editor);
+    await waitFor(() => posts.length > beforeReenable);
+    fake.configuration['context.activeEditor'] = 'off';
+    const beforeClear = posts.length;
+    fake.registrations.windowStateChanged({ focused: true });
+    await waitFor(() => posts.length > beforeClear);
+    assert.strictEqual(posts[posts.length - 1].body.activeEditor, null, 'off must push an explicit clear');
+  } finally {
+    global.fetch = originalFetch;
+  }
 
   await deactivate();
 });

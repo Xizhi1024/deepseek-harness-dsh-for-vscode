@@ -67,6 +67,13 @@ const PROBE_TIMEOUT_MS = 3000;   // per-probe socket timeout (generous for a bus
 const PORT_SCAN_LIMIT = 50;      // max ports scanned forward when the target is busy
 const HEALTH_POLL_MS = 700;      // interval between health checks after spawn
 const HEALTH_TIMEOUT_MS = 30000; // overall wait for a WARM spawned service to become ready
+// Post-ready liveness watchdog: a single missed probe is not a loss (resume /
+// busy event loop), so confirm with several attempts; after a confirmed loss
+// keep watching (slower) so the sidebar can heal itself when the service
+// answers again instead of staying on the Retry page.
+const HEALTH_CONFIRM_ATTEMPTS = 4;       // consecutive probe misses before "lost"
+const HEALTH_CONFIRM_DELAY_MS = 1500;    // spacing between confirmation probes
+const HEALTH_RECOVERY_POLL_MS = 10000;   // re-probe cadence while a loss is shown
 // Cold-start readiness budget (first spawn of an extension host). Under a
 // multi-window simultaneous start every window spawns its own dsh at once and
 // the first boot of the day pays for all of them: N node processes loading the
@@ -446,8 +453,17 @@ class ServerManager {
     this._noOpenSuppressed = false; // session-sticky: runtime rejected --no-open
     this._lastSpawnArgs = null;     // args of the most recent spawn attempt
     this._lastSpawnLogPath = null;  // per-spawn log used by the no-open self-heal
-    this._healthTimer = null;       // post-ready liveness poll (see _startHealthWatch)
+    this._healthTimer = null;       // pending watchdog tick (see _startHealthWatch)
+    this._healthHost = null;        // host the health poll probes
     this._healthPort = null;        // port the health poll probes
+    this._healthToken = null;       // launch token the poll must carry (dsh 0.1.2+ fence)
+    this._healthCadence = 30000;    // regular poll spacing (see _startHealthWatch)
+    this._healthLost = false;       // true between 'lost' and 'recovered'
+    this._healthEpoch = 0;          // invalidates in-flight/pending ticks on clear/generation change
+    this._healthInFlight = false;   // one probe sequence at a time, even under focus bursts
+    this._healthConfirmAttempts = HEALTH_CONFIRM_ATTEMPTS; // test seams
+    this._healthConfirmDelayMs = HEALTH_CONFIRM_DELAY_MS;
+    this._healthRecoveryMs = HEALTH_RECOVERY_POLL_MS;
     this._extraArgs = [];           // dsh.extraArgs appended to owned spawns
     this._registryFile = null; // registry merged on ready (own entry removed on stop)
     // Configure token for the DSH-side /api/vscode/configure route (plugin
@@ -2909,12 +2925,27 @@ class ServerManager {
    */
   /**
    * Post-ready health watchdog (credited to the MIT-licensed
-   * Fengze233/dsh-vscode ServiceManager.startHealthWatch): poll the ready
-   * endpoint every 30s; when it stops answering as DSH — the child was
-   * killed from outside, the machine resumed from sleep, a port hijack —
-   * emit a 'lost' status so the sidebar can surface the disconnect instead
-   * of silently showing a dead iframe. The timer self-clears on loss; stop()
-   * and a fresh ensureServer cycle clear it as well.
+   * Fengze233/dsh-vscode ServiceManager.startHealthWatch, then hardened after
+   * the "leave the window for a while and come back to a lost connection"
+   * reports).
+   *
+   * The watchdog probes the ready endpoint every 30s, but ONE missed 3s probe
+   * is NOT proof that the service is gone: after a laptop sleep / WSL VM
+   * resume every timer fires at once while the DSH child has not been
+   * scheduled yet, and a busy event loop, a cold page cache or a transient
+   * ECONNRESET can also miss a single probe. Field logs (2026-12-14) show the
+   * exact false positive: both adopting windows logged "stopped answering"
+   * while the SAME instance (unchanged pid/token, never restarted) accepted an
+   * MCP config POST milliseconds later. A loss is therefore declared only
+   * after HEALTH_CONFIRM_ATTEMPTS consecutive failed probes, spaced by
+   * HEALTH_CONFIRM_DELAY_MS.
+   *
+   * A confirmed loss no longer disarms the watchdog. It switches to a slower
+   * recovery poll (HEALTH_RECOVERY_POLL_MS) and emits 'recovered' the moment
+   * the endpoint answers as DSH again, so the sidebar can restore the live
+   * iframe in place instead of staying on the Retry page forever. The timer
+   * is unref'd, stop() and a fresh ensureServer cycle clear it, and
+   * clearHealthWatch() is exposed for deactivate.
    */
   _startHealthWatch(host, port, token = null, intervalMs = 30000) {
     this._clearHealthWatch();
@@ -2922,26 +2953,129 @@ class ServerManager {
     const cadence = Number.isInteger(this._healthIntervalMs) && this._healthIntervalMs > 0
       ? this._healthIntervalMs
       : intervalMs;
+    this._healthHost = host;
     this._healthPort = port;
-    this._healthTimer = setInterval(() => {
-      Promise.resolve(this.probe(host, port, token === null ? {} : { token }))
-        .then((result) => {
-          if (this._healthTimer === null) return;
-          if (result && result.reachable && result.isDsh) return;
-          this._clearHealthWatch();
-          this._emit('lost', 'DSH service stopped answering at http://{host}:{port}', { host, port });
-        })
-        .catch(() => { /* probe errors are treated as silent */ });
-    }, cadence);
+    this._healthToken = token === null ? null : token;
+    this._healthCadence = cadence;
+    this._healthLost = false;
+    this._healthEpoch += 1;
+    this._scheduleHealthCheck(cadence);
+  }
+
+  /** Arm (or re-arm) the next watchdog tick, replacing any pending one. */
+  _scheduleHealthCheck(delayMs) {
+    if (this._healthPort === null) return;
+    if (this._healthTimer !== null) {
+      clearTimeout(this._healthTimer);
+      this._healthTimer = null;
+    }
+    const epoch = this._healthEpoch;
+    this._healthTimer = setTimeout(() => {
+      this._healthTimer = null;
+      // A stop()/restart (or a probe for a previous instance) invalidates the
+      // tick: never emit a stale status for an endpoint this manager left.
+      if (epoch !== this._healthEpoch) return;
+      this._runHealthCheck(epoch).catch(() => { /* probe errors are silent */ });
+    }, Math.max(0, delayMs));
     if (typeof this._healthTimer.unref === 'function') this._healthTimer.unref();
   }
 
+  /**
+   * Probe until one attempt recognizes DSH. Every failed attempt is retried,
+   * not just transport failures: a resume can briefly answer 401 before the
+   * auth-fence cookie/key is ready, and that must not count as a loss either.
+   */
+  async _probeHealthy(host, port, token, attempts, delayMs) {
+    const n = Math.max(1, attempts);
+    for (let i = 0; i < n; i++) {
+      let result = null;
+      try {
+        result = await this.probe(host, port, token === null ? {} : { token });
+      } catch {
+        result = null; // an internal probe throw is a miss, never a crash
+      }
+      if (result && result.reachable && result.isDsh) return true;
+      if (i < n - 1 && delayMs > 0) {
+        await new Promise((resolve) => setTimeout(resolve, delayMs));
+      }
+    }
+    return false;
+  }
+
+  async _runHealthCheck(epoch) {
+    if (this._healthPort === null) return;
+    if (this._healthInFlight) {
+      // A sequence from the previous tick (or from a previous instance when a
+      // new ensure just re-armed the watch) is still running. Retry shortly
+      // instead of dropping this generation's only tick — a dropped tick with
+      // a very short test/override cadence would silence the watchdog.
+      this._scheduleHealthCheck(250);
+      return;
+    }
+    this._healthInFlight = true;
+    try {
+      // While lost, a single healthy answer is enough to recover: the sidebar
+      // wants to heal as soon as the service is back, and a false "recovered"
+      // is impossible (isDsh is only reported by a real DSH answer).
+      const attempts = this._healthLost ? 1 : this._healthConfirmAttempts;
+      const delayMs = this._healthLost ? 0 : this._healthConfirmDelayMs;
+      const healthy = await this._probeHealthy(
+        this._healthHost,
+        this._healthPort,
+        this._healthToken,
+        attempts,
+        delayMs
+      );
+      if (epoch !== this._healthEpoch || this._healthPort === null) return;
+      const host = this._healthHost;
+      const port = this._healthPort;
+      if (healthy) {
+        if (this._healthLost) {
+          this._healthLost = false;
+          this._emit('recovered', 'DSH service is answering again at http://{host}:{port}', { host, port });
+        }
+        this._scheduleHealthCheck(this._healthCadence);
+        return;
+      }
+      if (!this._healthLost) {
+        this._healthLost = true;
+        this._emit('lost', 'DSH service stopped answering at http://{host}:{port}', { host, port });
+      }
+      this._scheduleHealthCheck(this._healthRecoveryMs);
+    } finally {
+      this._healthInFlight = false;
+    }
+  }
+
+  /**
+   * Check the health endpoint right now (window regained focus / sidebar
+   * became visible). Bounded: the regular tick still applies, so a burst of
+   * focus events cannot stack probes.
+   * @returns {boolean} true when a watchdog is armed for this instance.
+   */
+  kickHealthCheck() {
+    if (this._healthPort === null) return false;
+    // Pull a pending tick forward (focus is a "user is back" signal) instead
+    // of stacking a second probe; an in-flight sequence finishes on its own.
+    if (!this._healthInFlight) this._scheduleHealthCheck(0);
+    return true;
+  }
+
+  /** Public alias used by deactivate: stop probing without touching the child. */
+  clearHealthWatch() {
+    this._clearHealthWatch();
+  }
+
   _clearHealthWatch() {
+    this._healthEpoch += 1;
     if (this._healthTimer !== null) {
-      clearInterval(this._healthTimer);
+      clearTimeout(this._healthTimer);
       this._healthTimer = null;
     }
+    this._healthHost = null;
     this._healthPort = null;
+    this._healthToken = null;
+    this._healthLost = false;
   }
 
   async stop() {

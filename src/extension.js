@@ -121,6 +121,28 @@ let vscode = null; // injected during activation; avoids loading vscode in node:
 let hostContext = null; // workspace/config facade bound during activation
 let manager = null; // ServerManager instance (created in activate)
 let currentServer = null; // RunningServer | null
+// True while the sidebar shows the watchdog "connection lost" page. The
+// manager keeps probing after a loss and emits 'recovered' when the service
+// answers again; this flag makes that recovery restore the live iframe in
+// place (once) without overriding any newer page the user navigated to.
+let connectionLost = false;
+// Active-editor runtime context (dsh.context.activeEditor, 2026-12-14 user
+// request): the focused editor's path + selection is pushed to the running DSH
+// plugin over the configure route, where it becomes one system-prompt runtime
+// context line. Only the path (and, in "selection" mode, the selected text)
+// leaves VS Code — never the whole buffer. The push is debounced and skips
+// background windows so the most recently focused window wins on a shared
+// instance.
+const ACTIVE_EDITOR_PUSH_DEBOUNCE_MS = 400;
+const ACTIVE_EDITOR_SELECTION_MAX_CHARS = 8000;
+let activeEditorPushTimer = null;
+let activeEditorPushInFlight = false;
+let activeEditorPushQueued = false;
+let activeEditorPushBlockedFor = null; // server URL whose plugin predates activeEditor
+let lastActiveEditorPushedSignature = null;
+// Last real file snapshot: keeps the context alive when focus moves into the
+// DSH sidebar (window.activeTextEditor becomes undefined) while a tab is open.
+let lastActiveEditorSnapshot = null;
 // Live bridge feature config for the plugin's POST /api/vscode/configure
 // push (dsh-vscode-integration 0.8.0, known-issue #1 fix): spawn env is a
 // SPAWN-TIME snapshot, so a feature enabled later — or a window adopting an
@@ -917,6 +939,41 @@ function renderFrame(context) {
 }
 
 /**
+ * Paint the status bar for a ready endpoint. Shared by the regular `ready`
+ * stage and the watchdog's `recovered` event so an in-place recovery reports
+ * exactly the same port/mode as a fresh connect.
+ * @param {object|null} server - RunningServer handle (or null when unknown).
+ */
+function paintReadyStatus(server) {
+  const mode = loc(server && server.owned ? "managed" : "reused");
+  const readyPort = server ? server.port : null;
+  const cfgPort = hostContext.config().port;
+  const readyTooltip = Number.isInteger(cfgPort) && Number.isInteger(readyPort) && readyPort !== cfgPort
+    ? loc("DSH server ready") + " | " + loc("actual port {actual} (configured {configured})", {
+      actual: String(readyPort),
+      configured: String(cfgPort),
+    })
+    : loc("DSH server ready");
+  setStatusBar(
+    "$(radio-tower) " + loc("DSH: {port} ({mode})", { port: String(readyPort === null ? "?" : readyPort), mode }),
+    readyTooltip
+  );
+}
+
+/**
+ * Ask the active ServerManager watchdog to probe the endpoint right now.
+ * Called when the user comes back (window focus, sidebar re-shown), when the
+ * regular 30s tick is the last thing we want to wait for. Advisory only: an
+ * old/mock manager without the method, or a manager with no armed watch,
+ * simply keeps the regular tick.
+ */
+function kickHealthCheck() {
+  try {
+    manager?.kickHealthCheck?.();
+  } catch (_) { /* advisory: the regular tick still runs */ }
+}
+
+/**
  * Resolve the effective DSH endpoint port for this window's environment.
  *
  * Shared-instance mode (`dsh.share.mode = "environment"`, the default)
@@ -1040,26 +1097,23 @@ function currentBridgeConfigurePatch() {
 }
 
 /**
- * Push the current bridge feature config to a running DSH instance over
- * POST /api/vscode/configure (dsh-vscode-integration 0.8.0). Best-effort by
- * design: every failure is diagnostic-only, never lifecycle-breaking.
- *   - 404  → the instance's plugin predates the configure route (spawned by
- *     an older extension build): a restart (dsh.restartServer) brings it up.
- *   - 401  → this window holds no configure token for the instance (user-
- *     started `dsh web`, or a registry entry from an old build).
- *   - else → network/server errors: the next ensure/adopt retry pushes again.
+ * POST one patch to a running instance's /api/vscode/configure route
+ * (dsh-vscode-integration ≥ 0.8.0). Best-effort by design: every failure is
+ * diagnostic-only, never lifecycle-breaking. The returned status lets callers
+ * react to the forward-compatibility cases:
+ *   - 'missing'      → 404: the plugin predates the route (restart required);
+ *   - 'unauthorized' → 401: this window holds no configure token;
+ *   - 'rejected'     → 400: the plugin rejected a field (older plugin).
+ * @returns {Promise<'applied'|'missing'|'unauthorized'|'rejected'|'failed'|'skipped'>}
  */
-async function pushBridgeConfigure(server) {
-  const target = server || currentServer;
-  if (!target || typeof target.url !== 'string' || target.url.length === 0) return;
-  const patch = currentBridgeConfigurePatch();
-  if (Object.keys(patch).length === 0) return;
+async function postConfigurePatch(target, patch, label = 'bridgeConfigure') {
+  if (!target || typeof target.url !== 'string' || target.url.length === 0) return 'skipped';
   const configureToken = (typeof target.configureToken === 'string' && target.configureToken.length > 0)
     ? target.configureToken
     : (manager && typeof manager.configureToken === 'function' ? manager.configureToken() : null);
   if (!configureToken) {
-    appendDiagnostic('[bridgeConfigure] no configure token for ' + target.url + ' (instance not extension-managed); skip');
-    return;
+    appendDiagnostic(`[${label}] no configure token for ${target.url} (instance not extension-managed); skip`);
+    return 'unauthorized';
   }
   try {
     const response = await fetch(target.url + '/api/vscode/configure', {
@@ -1072,21 +1126,282 @@ async function pushBridgeConfigure(server) {
       signal: AbortSignal.timeout ? AbortSignal.timeout(5000) : undefined,
     });
     if (response.ok) {
-      appendDiagnostic('[bridgeConfigure] applied to ' + target.url + ': ' + JSON.stringify(patch).slice(0, 200));
-      return;
+      appendDiagnostic(`[${label}] applied to ${target.url}: ${JSON.stringify(patch).slice(0, 200)}`);
+      return 'applied';
     }
     if (response.status === 404) {
-      appendDiagnostic('[bridgeConfigure] ' + target.url + ' has no /api/vscode/configure (older plugin); run DSH: Restart Server to pick up live bridge config');
-      return;
+      appendDiagnostic(`[${label}] ${target.url} has no /api/vscode/configure (older plugin); run DSH: Restart Server to pick up live bridge config`);
+      return 'missing';
     }
     if (response.status === 401) {
-      appendDiagnostic('[bridgeConfigure] ' + target.url + ' rejected the configure token; run DSH: Restart Server so this window can configure the instance');
-      return;
+      appendDiagnostic(`[${label}] ${target.url} rejected the configure token; run DSH: Restart Server so this window can configure the instance`);
+      return 'unauthorized';
     }
-    appendDiagnostic('[bridgeConfigure] ' + target.url + ' answered HTTP ' + response.status);
+    if (response.status === 400) {
+      let detail = '';
+      try { detail = (await response.text()).slice(0, 200); } catch (_) { /* best-effort detail */ }
+      appendDiagnostic(`[${label}] ${target.url} rejected the patch: ${detail || 'HTTP 400'}`);
+      return 'rejected';
+    }
+    appendDiagnostic(`[${label}] ${target.url} answered HTTP ${response.status}`);
+    return 'failed';
   } catch (error) {
     const message = error && error.message ? error.message : String(error);
-    appendDiagnostic('[bridgeConfigure] push to ' + target.url + ' failed: ' + message);
+    appendDiagnostic(`[${label}] push to ${target.url} failed: ${message}`);
+    return 'failed';
+  }
+}
+
+/**
+ * Push the current bridge feature config to a running DSH instance. 404 means
+ * the instance's plugin predates the route (an older extension spawned it):
+ * a restart (dsh.restartServer) brings it up; a network failure is retried by
+ * the next ensure/adopt cycle.
+ */
+async function pushBridgeConfigure(server) {
+  const target = server || currentServer;
+  const patch = currentBridgeConfigurePatch();
+  if (Object.keys(patch).length === 0) return;
+  await postConfigurePatch(target, patch, 'bridgeConfigure');
+}
+
+/**
+ * Normalized dsh.context.activeEditor mode ('off' | 'metadata' | 'selection').
+ * hostContext may be unset during very early activation; default to the
+ * documented setting default.
+ * @returns {'off'|'metadata'|'selection'}
+ */
+function activeEditorContextMode() {
+  if (!hostContext || typeof hostContext.config !== 'function') return 'selection';
+  const mode = hostContext.config().contextActiveEditor;
+  return mode === 'off' || mode === 'metadata' ? mode : 'selection';
+}
+
+/**
+ * Cap selected text and mark it when it was cut, so the model knows the
+ * excerpt is incomplete.
+ * @param {string} text
+ * @returns {string}
+ */
+function capSelectedText(text) {
+  if (typeof text !== 'string') return '';
+  if (text.length <= ACTIVE_EDITOR_SELECTION_MAX_CHARS) return text;
+  const suffix = '\n… (truncated)';
+  return text.slice(0, ACTIVE_EDITOR_SELECTION_MAX_CHARS - suffix.length) + suffix;
+}
+
+/**
+ * Read at most the cap from a selection. `document.getText(selection)` on a
+ * very large selection would copy megabytes on every debounce tick, so a range
+ * larger than the cap is read via positionAt as "first cap characters" only.
+ * @param {object} document - vscode.TextDocument.
+ * @param {object} selection - vscode.Selection.
+ * @returns {string}
+ */
+function selectedTextBounded(document, selection) {
+  try {
+    if (typeof document.getText !== 'function') return '';
+    if (typeof document.offsetAt === 'function' && typeof document.positionAt === 'function') {
+      const startOffset = document.offsetAt(selection.start);
+      const endOffset = document.offsetAt(selection.end);
+      if (Number.isInteger(startOffset) && Number.isInteger(endOffset)
+        && endOffset - startOffset > ACTIVE_EDITOR_SELECTION_MAX_CHARS) {
+        const end = document.positionAt(startOffset + ACTIVE_EDITOR_SELECTION_MAX_CHARS);
+        const range = typeof vscode.Range === 'function'
+          ? new vscode.Range(selection.start.line, selection.start.character, end.line, end.character)
+          : { start: selection.start, end };
+        return capSelectedText(document.getText(range));
+      }
+    }
+    return capSelectedText(document.getText(selection));
+  } catch {
+    return '';
+  }
+}
+
+/**
+ * Build one snapshot from an explicit editor.
+ *
+ * Only real files (`file:` scheme) are shared: virtual documents (output,
+ * git diffs, debug sessions) have no stable path the agent could read, and
+ * `untitled:` buffers cannot be opened by path. The full buffer is never
+ * included; the model reads it with its own tools (or vscode_editor_read when
+ * dsh.bridge.editorRead is on and `readable` is true).
+ * @param {object} editor - vscode.TextEditor.
+ * @returns {object|null}
+ */
+function editorReadEnabled() {
+  try {
+    return vscode.workspace.getConfiguration('dsh').get('bridge.editorRead', false) === true;
+  } catch {
+    return false;
+  }
+}
+
+function buildActiveEditorSnapshot(editor) {
+  const document = editor && editor.document;
+  const uri = document && document.uri;
+  if (!uri || uri.scheme !== 'file') return null;
+  const snapshot = {
+    uri: String(uri),
+    languageId: typeof document.languageId === 'string' ? document.languageId : '',
+    dirty: Boolean(document.isDirty),
+    // Whether the bridge's editor/read method is enabled in THIS window; the
+    // plugin uses it to phrase the model instruction without advertising a
+    // tool that would answer 404/forbidden.
+    readable: editorReadEnabled(),
+    windowId: ownerWindowId || '',
+  };
+  const selection = editor.selection;
+  if (selection && selection.isEmpty === false) {
+    snapshot.selection = {
+      start: { line: selection.start.line, character: selection.start.character },
+      end: { line: selection.end.line, character: selection.end.character },
+    };
+    if (activeEditorContextMode() === 'selection') {
+      const text = selectedTextBounded(document, selection);
+      if (text.length > 0) snapshot.selectedText = text;
+    }
+  }
+  return snapshot;
+}
+
+/**
+ * True while `uriString` is still shown in a visible editor. Used to decide
+ * whether an undefined `activeTextEditor` means "the user clicked into the DSH
+ * sidebar" (keep the file) or "the tab was closed" (clear). Without a
+ * visibleTextEditors API (test facades) the state is kept rather than lost.
+ * @param {string} uriString
+ * @returns {boolean}
+ */
+function isDocumentStillVisible(uriString) {
+  const editors = vscode && vscode.window ? vscode.window.visibleTextEditors : undefined;
+  if (!Array.isArray(editors)) return true;
+  return editors.some((entry) => entry && entry.document
+    && String(entry.document.uri) === uriString);
+}
+
+/**
+ * Snapshot the editor the user is working on for the DSH-side runtime context.
+ *
+ * `window.activeTextEditor` goes undefined when focus moves to a non-editor
+ * surface — including THIS extension's sidebar. Treating that as "no editor"
+ * would clear the context exactly when the user starts typing a prompt, so the
+ * last real file is kept while it is still visible. A non-file active editor
+ * (git diff, output, untitled) deliberately maps to null instead: the user is
+ * looking at something the agent cannot open by path.
+ * @returns {object|null}
+ */
+function activeEditorSnapshot() {
+  if (!vscode || !vscode.window || !vscode.workspace) return null;
+  if (activeEditorContextMode() === 'off') {
+    lastActiveEditorSnapshot = null;
+    return null;
+  }
+  const editor = vscode.window.activeTextEditor;
+  if (!editor || !editor.document) {
+    const sticky = lastActiveEditorSnapshot;
+    if (sticky && isDocumentStillVisible(sticky.uri)) {
+      // The active editor is gone because focus moved into the sidebar (or a
+      // terminal), not because the file was closed: keep it, but refresh the
+      // settings-derived flag so toggling dsh.bridge.editorRead is reflected
+      // without waiting for the next editor focus.
+      const readable = editorReadEnabled();
+      if (sticky.readable !== readable) {
+        lastActiveEditorSnapshot = { ...sticky, readable };
+        return lastActiveEditorSnapshot;
+      }
+      return sticky;
+    }
+    lastActiveEditorSnapshot = null;
+    return null;
+  }
+  const snapshot = buildActiveEditorSnapshot(editor);
+  lastActiveEditorSnapshot = snapshot;
+  return snapshot;
+}
+
+/** Stable identity of a snapshot (no `at`): a no-op change pushes nothing. */
+function activeEditorSignature(snapshot) {
+  return snapshot === null ? 'null' : JSON.stringify(snapshot);
+}
+
+/** True unless VS Code reports the window as unfocused (unknown = focused). */
+function isWindowFocused() {
+  const state = vscode && vscode.window ? vscode.window.state : undefined;
+  return !state || state.focused !== false;
+}
+
+/**
+ * Debounced active-editor push. Background windows are skipped by the callers
+ * so a shared instance reflects the window the user is actually working in;
+ * `force` re-sends an unchanged snapshot (window focus, binding, config
+ * change) and is also the way to CLEAR the plugin state (null snapshot).
+ * @param {{immediate?: boolean, force?: boolean}} [options]
+ */
+function scheduleActiveEditorPush({ immediate = false, force = false } = {}) {
+  if (!currentServer || typeof currentServer.url !== 'string' || currentServer.url.length === 0) return;
+  if (activeEditorPushTimer !== null) {
+    clearTimeout(activeEditorPushTimer);
+    activeEditorPushTimer = null;
+  }
+  const delay = immediate ? 0 : ACTIVE_EDITOR_PUSH_DEBOUNCE_MS;
+  activeEditorPushTimer = setTimeout(() => {
+    activeEditorPushTimer = null;
+    void flushActiveEditorPush({ force });
+  }, delay);
+  if (typeof activeEditorPushTimer.unref === 'function') activeEditorPushTimer.unref();
+}
+
+/** Drop a pending active-editor push (restart/stop/deactivate). */
+function cancelActiveEditorPush() {
+  if (activeEditorPushTimer !== null) {
+    clearTimeout(activeEditorPushTimer);
+    activeEditorPushTimer = null;
+  }
+}
+
+/**
+ * Send the current snapshot to the running instance. Best-effort: a network
+ * failure retries on the next editor event; a 400/404 means the running plugin
+ * predates the field, so further pushes for that instance are skipped until the
+ * next bind (a DSH restart re-binds).
+ */
+async function flushActiveEditorPush({ force = false } = {}) {
+  if (activeEditorPushInFlight) {
+    activeEditorPushQueued = true;
+    return;
+  }
+  const target = currentServer;
+  if (!target || typeof target.url !== 'string' || target.url.length === 0) return;
+  if (activeEditorPushBlockedFor === target.url) return;
+  const snapshot = activeEditorSnapshot();
+  const signature = activeEditorSignature(snapshot);
+  // A fresh window with no editor must not POST on bind (and older plugins
+  // must not see noise), but a FORCED push must always go through: on a shared
+  // instance, focusing an editor-less window has to clear whatever file the
+  // previously focused window pushed.
+  if (!force && signature === lastActiveEditorPushedSignature) return;
+  if (!force && snapshot === null && lastActiveEditorPushedSignature === null) return;
+  activeEditorPushInFlight = true;
+  try {
+    const payload = snapshot === null ? null : { ...snapshot, at: Date.now() };
+    const status = await postConfigurePatch(target, { activeEditor: payload }, 'activeEditor');
+    if (status === 'applied') {
+      lastActiveEditorPushedSignature = signature;
+    } else if (status === 'rejected' || status === 'missing') {
+      activeEditorPushBlockedFor = target.url;
+      appendDiagnostic('[activeEditor] the running DSH plugin predates active-editor context; run DSH: Restart Server to enable it');
+    } else {
+      // unauthorized/failed: retry with the next editor event.
+      lastActiveEditorPushedSignature = null;
+    }
+  } finally {
+    activeEditorPushInFlight = false;
+    if (activeEditorPushQueued) {
+      activeEditorPushQueued = false;
+      scheduleActiveEditorPush({ immediate: true });
+    }
   }
 }
 
@@ -1167,6 +1482,15 @@ async function bindServer(context, server, cwd) {
   // feature config into the running plugin. Fire-and-forget: a slow or
   // failing push must never delay the sidebar bind.
   void pushBridgeConfigure(server);
+  // Active-editor context: a new/reused/adopted handle may belong to a
+  // restarted plugin that now understands the field, so clear any
+  // "predates activeEditor" block and send the current editor once. With no
+  // editor open the flush is a no-op (nothing to clear on a fresh handle).
+  activeEditorPushBlockedFor = null;
+  lastActiveEditorPushedSignature = null;
+  // Bind-time push only when there is really an editor: a forced null push on
+  // every bind would POST noise for a window that never had a file open.
+  scheduleActiveEditorPush({ immediate: true, force: activeEditorSnapshot() !== null });
   // S3 mcp-bridge: the overlay already carried this window's snapshot into a
   // fresh boot; push it again so adopted/reused instances and servers that
   // registered between prepareDshHome and readiness converge here.
@@ -1239,6 +1563,9 @@ async function connectNow(context) {
   try {
     // The Restart-Clean entry only applies to the next failed startup.
     pendingCleanRestart = false;
+    // A connect owns the sidebar from here: a late watchdog 'recovered' event
+    // for the previous connection must never paint over this attempt.
+    connectionLost = false;
 
     const cfg = hostContext.config();
     prepareDshHome(cfg, context);
@@ -1515,6 +1842,9 @@ async function rebindToWorkspace(context) {
   // Approved editor attachments are workspace-scoped; a root change must
   // never leak the previous workspace's content into the new DSH instance.
   editorContext?.clearAttachments();
+  // The rebind page replaces any lost page: a watchdog recovery for the old
+  // root must not paint a stale iframe over it.
+  connectionLost = false;
   render(statusPage({
     title: loc("Connecting to DeepSeek Harness…"),
     detail: loc("Workspace changed — rebinding to the new workspace…"),
@@ -1870,18 +2200,51 @@ async function setupCoreServer({ context, services }) {
     }),
     onStatus: (s) => {
       if (s.state === "lost") {
-        // Post-ready health watchdog detected the service stopped answering
-        // (killed from outside, sleep/resume, port hijack). Surface it so the
-        // sidebar does not silently show a dead iframe; the user can Retry.
+        // Post-ready health watchdog confirmed the service stopped answering
+        // (killed from outside, a real port hijack — a single missed probe,
+        // e.g. after sleep/resume, is retried by the manager first). Surface
+        // it so the sidebar does not silently show a dead iframe. The page is
+        // self-healing: the manager keeps probing and emits 'recovered' when
+        // the service answers again, which restores the live iframe in place.
+        connectionLost = true;
         setStatusBar("$(plug) " + loc("DSH: connection lost"));
         appendDiagnostic(`[watchdog] ${s.message ? loc(s.message, s.params) : 'DSH service lost'}`);
         render(statusPage({
           title: loc("DeepSeek Harness connection lost"),
-          detail: loc("The DSH service stopped answering. Restart it with Retry."),
+          detail: loc("The DSH service stopped answering. Reconnecting automatically — Retry checks now."),
           showRetry: true,
           retryLabel: loc("Retry"),
           lang: vscode.env.language,
         }));
+        return;
+      }
+      if (s.state === "stopping") {
+        // A deliberate stop/restart owns the UI from here: a late watchdog
+        // recovery must never repaint the page while the child is going away.
+        connectionLost = false;
+        return;
+      }
+      if (s.state === "recovered") {
+        // The watchdog saw the endpoint answer as DSH again. Restore the live
+        // iframe without a manual Retry — but only when this window is still
+        // showing the lost page (a newer page/connect always wins).
+        if (!connectionLost) return;
+        connectionLost = false;
+        appendDiagnostic(`[watchdog] ${loc("DSH service answered again; restoring the sidebar")}`);
+        if (currentServer) {
+          paintReadyStatus(currentServer);
+        } else {
+          setStatusBar("$(radio-tower) " + loc("DSH server ready"));
+        }
+        if (currentView && currentServer && currentExternalUrl) {
+          try {
+            renderFrame(context);
+          } catch (_) { /* non-fatal: Retry remains available */ }
+        } else {
+          // No reusable handle/frame target (e.g. the child was replaced):
+          // run the full ensure flow instead of restoring a stale iframe.
+          scheduleConnect(context).catch(() => {});
+        }
         return;
       }
       if (s.state === "selfheal") {
@@ -1907,6 +2270,8 @@ async function setupCoreServer({ context, services }) {
         } catch (_) { /* non-fatal */ }
       }
       if (s.state === "error") {
+        connectionLost = false;
+        cancelActiveEditorPush();
         setStatusBar("$(error) " + (s.message ? loc(s.message, s.params) : loc("DSH: unavailable")));
         currentServer = null;
         resetEmbeddedServerUrls();
@@ -1928,6 +2293,9 @@ async function setupCoreServer({ context, services }) {
         // Command-visible result of dsh.stopServer (and of a close-policy
         // stop): update the status bar and, when the view is still open,
         // show a stopped page with a Retry action.
+        connectionLost = false;
+        cancelActiveEditorPush();
+        lastActiveEditorPushedSignature = null;
         setStatusBar("$(circle-slash) " + loc("DSH: stopped"));
         render(statusPage({
           title: loc("DeepSeek Harness stopped"),
@@ -1937,16 +2305,8 @@ async function setupCoreServer({ context, services }) {
           lang: vscode.env.language,
         }));
       } else if (s.state === "ready") {
-        const mode = loc(s.server && s.server.owned ? "managed" : "reused");
-        const readyPort = s.server ? s.server.port : null;
-        const cfgPort = hostContext.config().port;
-        const readyTooltip = Number.isInteger(cfgPort) && Number.isInteger(readyPort) && readyPort !== cfgPort
-          ? loc("DSH server ready") + " | " + loc("actual port {actual} (configured {configured})", {
-            actual: String(readyPort),
-            configured: String(cfgPort),
-          })
-          : loc("DSH server ready");
-        setStatusBar("$(radio-tower) " + loc("DSH: {port} ({mode})", { port: String(readyPort === null ? "?" : readyPort), mode }), readyTooltip);
+        connectionLost = false;
+        paintReadyStatus(s.server);
       }
     },
   });
@@ -1987,13 +2347,56 @@ async function setupCoreServer({ context, services }) {
   try {
     ServerManager.cleanupStaleRegistry(hostContext.registryFilePath());
   } catch (_) { /* best effort */ }
+  if (typeof vscode.window.onDidChangeWindowState === "function") {
+    context.subscriptions.push(
+      vscode.window.onDidChangeWindowState((state) => {
+        if (state && state.focused) {
+          kickHealthCheck();
+          // Focus makes THIS window's editor the one a shared DSH instance
+          // should describe; force re-sends an unchanged snapshot.
+          scheduleActiveEditorPush({ immediate: true, force: true });
+        }
+      })
+    );
+  }
   context.subscriptions.push(
     vscode.workspace.onDidChangeWorkspaceFolders(() => scheduleRebind(context)),
     vscode.window.onDidChangeActiveTextEditor((editor) => {
       notifyActiveEditorChanged(editor);
       scheduleRebind(context);
-    }),
+      if (isWindowFocused()) scheduleActiveEditorPush();
+    })
+  );
+  // Selection / typing / save all change what the agent should know about the
+  // active file. The push is deduplicated by snapshot signature, so a
+  // keystroke run costs one debounced POST at most; a background window never
+  // overwrites the focused window's state. Optional APIs (older hosts, test
+  // facades) are skipped instead of being pushed as undefined.
+  context.subscriptions.push(
+    ...[
+      vscode.window.onDidChangeTextEditorSelection?.(() => {
+        if (isWindowFocused()) scheduleActiveEditorPush();
+      }),
+      vscode.workspace.onDidChangeTextDocument?.((event) => {
+        if (!isWindowFocused()) return;
+        const editor = vscode.window.activeTextEditor;
+        if (editor && event && event.document === editor.document) scheduleActiveEditorPush();
+      }),
+      vscode.workspace.onDidSaveTextDocument?.(() => {
+        if (isWindowFocused()) scheduleActiveEditorPush();
+      }),
+    ].filter(Boolean)
+  );
+  context.subscriptions.push(
     vscode.workspace.onDidChangeConfiguration((e) => {
+      // Active-editor context: apply the new mode (or the editorRead
+      // readability flag) immediately — turning it off must CLEAR the state
+      // the plugin already holds, not merely stop updating it.
+      if (e.affectsConfiguration("dsh.context.activeEditor") || e.affectsConfiguration("dsh.bridge.editorRead")) {
+        activeEditorPushBlockedFor = null;
+        lastActiveEditorPushedSignature = null;
+        scheduleActiveEditorPush({ immediate: true, force: true });
+      }
       // S3 mcp-bridge: the server set is a runtime snapshot, so toggling the
       // feature can be applied in place. Rewrite the overlay for the next
       // boot, then push (empty set removes the running clients).
@@ -2367,6 +2770,14 @@ async function setupCoreSidebar({ context, services }) {
               }
             }).catch(() => {});
         });
+        // Re-showing the sidebar is a "user is back" signal exactly like a
+        // window focus: check the endpoint immediately so a missed watchdog
+        // tick after sleep/resume heals as soon as the view is visible.
+        if (typeof view.onDidChangeVisibility === "function") {
+          view.onDidChangeVisibility(() => {
+            if (view.visible) kickHealthCheck();
+          });
+        }
         // Run the asynchronous ensure outside the synchronous resolve call.
         // its own errors and only mutates view.webview.html via render().
         setImmediate(() => {
@@ -3540,6 +3951,9 @@ async function activateWithDependencies(context, dependencies = {}) {
   cleanMode = false;
   cleanPatchPath = null;
   pendingCleanRestart = false;
+  // Re-activation in the same process (tests, F5 reload) must not inherit a
+  // lost-page flag from the previous session.
+  connectionLost = false;
 
   registry = null;
   try {
@@ -3700,6 +4114,16 @@ async function deactivate() {
     }
     currentView = null;
     currentServer = null;
+    connectionLost = false;
+    cancelActiveEditorPush();
+    activeEditorPushBlockedFor = null;
+    lastActiveEditorPushedSignature = null;
+    lastActiveEditorSnapshot = null;
+    // A shared instance may intentionally outlive this window; the watchdog
+    // must not keep probing (and emitting status) after the extension is gone.
+    try {
+      manager?.clearHealthWatch?.();
+    } catch (_) { /* best-effort teardown */ }
     resetEmbeddedServerUrls();
     currentSessionId = null;
     mcpBridgeChangeSubscription = null;

@@ -8,6 +8,7 @@ Embeds the full DSH web UI in the VS Code auxiliary sidebar: every window automa
 
 - **Chat in the sidebar**: `Ctrl+Alt+B` opens it; copy/paste/context menu, file jumps and theme following are all native
 - **Context attachment**: right-click a file / selection / folder / Problems to append a compact link to the DSH draft — source text is never pasted, nothing is ever auto-sent
+- **The file you are editing, automatically in context**: every turn, the model knows which file you have open and which part you selected (`dsh.context.activeEditor`; metadata-only or off if you prefer) — nothing is inserted into the composer
 - **DSH Changes review**: workspace edits pushed by DSH land in a dedicated tree with diff / accept / undo; every write needs explicit approval (on by default)
 - **@dsh chat participant**: type `@dsh` in the native VS Code chat to talk to your local DSH session with streaming replies — zero Copilot quota (on by default)
 - **Advanced, opt-in**: Ctrl+K / Ctrl+I inline edit, model routing into the VS Code LM picker, MCP consumption / MCP bridge (other extensions' registered servers reach DSH's native MCP client), terminal / UI bridges, FIM tab completion — every capability behind an explicit consent switch
@@ -59,6 +60,7 @@ Common commands (palette, `DSH:` prefix): New / Switch Session · Open Session H
 | `dsh.fim.baseUrl` | (empty) | Upstream FIM endpoint (full URL of an OpenAI-compatible completions API) |
 | `dsh.keybindings.ctrlL` | true | Ctrl+L adds the selection to the thread (never sends) |
 | `dsh.bridge.terminal` / `editorRead` / `ui` | false | Terminal / editor-read / UI surface bridges (consent switches) |
+| `dsh.context.activeEditor` | selection | Automatically feed the active editor into model context: `off`, `metadata` (path/language/dirty flag/selection range) or `selection` (also the selected text, ≤8000 chars). Never inserts text into the composer |
 
 Full key list in `package.json`; run **DSH: Diagnose** for a health summary.
 
